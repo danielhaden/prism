@@ -1198,6 +1198,24 @@ and the numbers are drawn smaller than the text so they stay out of the way.
 The number of the line the cursor is on is **bold and darker**, so you can see
 where you are without hunting for the caret.
 
+**Parentheses are coloured by depth.** The outermost pair of a form is blue,
+the next amber, then violet, teal and plum, and a pair always shares its
+colour — so the bracket that closes a form can be found by eye rather than by
+counting. The colours cycle after five, which a script is unlikely to reach.
+
+When the cursor is **at** a parenthesis — just past it, or on it — that one and
+the one answering it are drawn with a band behind them. Typing a `)` shows you
+immediately which form you just closed.
+
+A `)` that closes nothing is drawn **red, on pink**, where it stands. The
+script would not run, and the editor is a better place to learn that than the
+console afterwards. The same marking appears while a form is half-typed, which
+is simply the truth about the text so far.
+
+Remarks and quoted text are left alone, exactly as the reader leaves them: a
+`(` inside `; a remark` or inside `"quoted text"` is neither coloured nor
+counted, so it cannot be mistaken for the opener of a form.
+
 | Button | What it does |
 |--------|--------------|
 | **Run** | Execute what's in the editor; commands and output are echoed to the console |

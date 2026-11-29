@@ -1138,7 +1138,38 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   repainted off `cursorPositionChanged` (the line losing currency
   needs redrawing as much as the one gaining it, so the whole strip is
   repainted). Width is measured with the **bold** font, the wider of the two,
-  so the gutter doesn't jostle as the cursor moves. **Run** executes the
+  so the gutter doesn't jostle as the cursor moves.
+  **Parentheses are coloured by depth** (`RainbowParens`, a
+  `QSyntaxHighlighter` on the editor's document), and the pair at the cursor
+  gets a band behind it (`mark_matching_paren`, through `setExtraSelections`).
+  The scanner, `scan_parens`, keeps the reader's own rules — `;` to the end of
+  the line, `"quoted text"` taken whole, a `;` inside a quote ordinary text —
+  deliberately **in step with `sexpr.tokenize`**: a paren the reader would not
+  see must not be coloured or counted, or the editor would be pairing
+  brackets the interpreter never pairs. One scanner serves both the
+  highlighter (a block at a time, state carried) and the band (the whole
+  document), so the two cannot disagree.
+  Depth and "a quote is still open" are carried between lines in the **block
+  state**, packed into Qt's one int as `(depth << 1) | in_string`
+  (`_packed`/`_unpacked`). That packing is also what makes the colours keep
+  up as you type: Qt rehighlights the following blocks when a block's state
+  changes, which is exactly when a paren is added or removed. Quoted text may
+  span lines — `sexpr.tokenize` looks for the closing quote without caring
+  where it is — so `in_string` has to be carried too, and an unclosed quote
+  visibly stops the colouring, which is the truth about the text.
+  Five colours, cycling; **no red in the cycle**, because red means a `)`
+  that closes nothing, which is marked where it stands rather than left for
+  the console to complain about after a run.
+  The band is a **background only** — the depth colour still shows through,
+  and changing the weight would be the one thing that could shift the text
+  under the caret as it moves. It is recomputed from a whole-document scan
+  rather than an index kept across edits, which would have to be right about
+  every edit to be worth anything: measured at **0.15ms for 100 lines, 1.6ms
+  for 1000, 8ms for 5000**. Both `cursorPositionChanged` and `textChanged`
+  are connected (typing covers most of it, but not a script arriving whole,
+  and a stale band is worse than none); `_banded_for` holds the document
+  revision and the cursor position, so the second signal of a keystroke
+  returns without rescanning. **Run** executes the
   *editor's* text, not the file, so an edit can be tried before it's kept;
   Save / Revert alongside (Refresh went with the list). Unsaved edits mark the
   script *modified* and prompt (Save / Discard / Cancel) before New, Open, and

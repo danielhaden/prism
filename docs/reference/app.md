@@ -20,6 +20,12 @@ The default scripts folder, the scripts opened lately, and how a script is read 
 
 ::: prism.settings
 
+## The script editor
+
+The Scripts panel's editor: numbered lines, and parentheses coloured by depth.
+
+::: prism.script_editor
+
 ## The book panel
 
 The PDF reader docked beside the canvas.
