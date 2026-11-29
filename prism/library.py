@@ -75,6 +75,67 @@ _EDGE_CHARS = 160
 _OFFSET_CONFIDENCE = 0.2
 
 
+#: Words dropped from a query and from the index.
+#:
+#: Measured, not assumed. The question people actually ask is "where does
+#: Coxeter prove the fundamental theorem", and before this the query's own
+#: filler — ``where``, ``does``, ``prove`` — pulled an exercises page to
+#: rank 1 and pushed Coxeter's statement of the theorem to rank 4. These are
+#: ordinary English function words plus the few that a book about geometry
+#: uses on every page without saying anything ("let", "any", "same"), which
+#: is the same reason: a term on every page distinguishes none of them.
+STOP_WORDS = frozenset("""
+    the a an and or but if then than that this these those there here
+    is are was were be been being am
+    do does did doing done
+    have has had having
+    will would shall should can could may might must
+    of in on at to from by for with without into onto upon about as
+    it its it's they them their we us our you your he him his she her
+    i me my one two also not no nor so such only very more most much many
+    any some all both each other another same own just now when where which
+    who whom whose what why how while whether because since although though
+    let us take taken see seen consider considered thus hence therefore
+    say said shall also upon per via ie eg etc cf
+""".split())
+
+#: How many of a query's words may be stop words before the stop list is
+#: ignored. A search for "the one" is a search for something, and answering
+#: it with nothing because every word was filler is worse than answering it
+#: badly.
+_STOP_FLOOR = 1
+
+
+def match_book(shelf: list, name: str) -> int:
+    """Which book on a shelf a name refers to.
+
+    Matched on a case-insensitive substring of the display name, then of the
+    filename, because the name people and assistants use is "Coxeter", not
+    "Projective Geometry - Coxeter (1987)". **Several matches is no match**:
+    "geometry" is in both titles on this shelf, and turning to one of them
+    arbitrarily would be worse than saying so.
+
+    Args:
+        shelf: Entries with ``name`` and ``path``, as
+            :func:`prism.settings.books` gives them.
+        name: A name, or part of one. Empty matches the only book, if there
+            is exactly one.
+
+    Returns:
+        The index on the shelf, or ``-1`` when nothing matches or more than
+            one does.
+    """
+    if not name or not name.strip():
+        return 0 if len(shelf) == 1 else -1
+    wanted = name.strip().lower()
+    matched = [i for i, entry in enumerate(shelf)
+               if wanted in str(entry.get("name", "")).lower()]
+    if len(matched) != 1:
+        matched = [i for i, entry in enumerate(shelf)
+                   if wanted in os.path.basename(str(entry.get("path", ""))).lower()]
+    return matched[0] if len(matched) == 1 else -1
+
+
 def tokens(text: str) -> list:
     """The words of a piece of text, as indexing sees them.
 
@@ -82,8 +143,27 @@ def tokens(text: str) -> list:
         text: Any text.
 
     Returns:
-        Lower-cased words, numbers left out.
+        Lower-cased words, with numbers and :data:`STOP_WORDS` left out.
     """
+    return [word for word in _WORD.findall(text.lower())
+            if word not in STOP_WORDS]
+
+
+def query_tokens(text: str) -> list:
+    """The words of a query, as searching sees them.
+
+    Like :func:`tokens`, except that a query made of nothing but filler
+    keeps its words rather than becoming no query at all.
+
+    Args:
+        text: What was asked for.
+
+    Returns:
+        The words to score against.
+    """
+    kept = tokens(text)
+    if len(kept) >= _STOP_FLOOR:
+        return kept
     return _WORD.findall(text.lower())
 
 
@@ -138,12 +218,12 @@ class BookIndex:
         self.name = name
         self.path = path
         self.pages = pages
-        self._counted = [Counter(tokens(text)) for text in pages]
-        self._lengths = [sum(counted.values()) for counted in self._counted]
-        self._average = sum(self._lengths) / max(1, len(self._lengths))
-        self._frequency = Counter()
-        for counted in self._counted:
-            self._frequency.update(counted.keys())
+        #: Term counts per page, and each page's length in words. The
+        #: *corpus* statistics — how rare a term is, how long a page is on
+        #: average — deliberately do not live here: see
+        #: :meth:`Library._corpus`.
+        self.counted = [Counter(tokens(text)) for text in pages]
+        self.lengths = [sum(counted.values()) for counted in self.counted]
         self._labels = self._read_printed_labels()
 
     # -- What the book prints as its own page numbers ----------------------
@@ -210,32 +290,6 @@ class BookIndex:
         return -1
 
     # -- Searching ---------------------------------------------------------
-
-    def score(self, wanted: list) -> list:
-        """Score every page against a query's words.
-
-        Args:
-            wanted: The query, already tokenised.
-
-        Returns:
-            ``[(score, page), …]`` for pages that matched at all, unsorted.
-        """
-        total = len(self.pages)
-        scored = []
-        for page, counted in enumerate(self._counted):
-            running = 0.0
-            for term in wanted:
-                frequency = counted.get(term, 0)
-                if not frequency:
-                    continue
-                appears = self._frequency[term]
-                weight = math.log(1 + (total - appears + 0.5) / (appears + 0.5))
-                length = self._lengths[page] / self._average
-                running += weight * (frequency * (K1 + 1)) / (
-                    frequency + K1 * (1 - B + B * length))
-            if running:
-                scored.append((running, page))
-        return scored
 
     def snippet(self, page: int, wanted: list) -> str:
         """Some of a page, centred on where the query's words are densest.
@@ -359,6 +413,8 @@ class Library:
             if entry.get("path")
         ]
         self._indexes = {}
+        #: Corpus statistics, keyed by the set of books they cover.
+        self._corpora = {}
 
     # -- The shelf ---------------------------------------------------------
 
@@ -384,14 +440,8 @@ class Library:
         Returns:
             The shelf entry, or None when nothing matches or several do.
         """
-        if not book:
-            return self._shelf[0] if len(self._shelf) == 1 else None
-        wanted = book.strip().lower()
-        matched = [e for e in self._shelf if wanted in e["name"].lower()]
-        if len(matched) != 1:
-            matched = [e for e in self._shelf
-                       if wanted in os.path.basename(e["path"]).lower()]
-        return matched[0] if len(matched) == 1 else None
+        found = match_book(self._shelf, book)
+        return self._shelf[found] if found >= 0 else None
 
     # -- Loading -----------------------------------------------------------
 
@@ -538,6 +588,73 @@ class Library:
         index = self.load(book)
         return index.page_of_label(printed) if index else -1
 
+    def _corpus(self, titles: list) -> tuple:
+        """The corpus statistics for a set of books.
+
+        **BM25 wants one corpus, and the shelf is the corpus.** Scoring each
+        book against its own statistics looked reasonable and ranked
+        disastrously: Coxeter says "projective" on almost every page, so the
+        term reads as uninformative *within Coxeter*, while Whicher's rarer
+        usage scores high — and a shelf-wide search for "the fundamental
+        theorem of projective geometry" returned five Whicher pages and no
+        Coxeter, though Coxeter states the theorem verbatim. Measured, and
+        the reason this is not a per-book calculation.
+
+        Memoised against the set of books, since a search repeats it for
+        every page.
+
+        Args:
+            titles: The books being searched.
+
+        Returns:
+            ``(document_frequency, average_length, total_pages)``.
+        """
+        key = tuple(sorted(titles))
+        if key in self._corpora:
+            return self._corpora[key]
+        frequency = Counter()
+        lengths = 0
+        total = 0
+        for title in titles:
+            index = self.load(title)
+            if not index:
+                continue
+            for counted in index.counted:
+                frequency.update(counted.keys())
+            lengths += sum(index.lengths)
+            total += len(index.pages)
+        average = lengths / max(1, total)
+        self._corpora[key] = (frequency, average, total)
+        return self._corpora[key]
+
+    def _score(self, index: "BookIndex", wanted: list, corpus: tuple) -> list:
+        """Score one book's pages against a query, within a corpus.
+
+        Args:
+            index: The book.
+            wanted: The query, already tokenised.
+            corpus: What :meth:`_corpus` returned.
+
+        Returns:
+            ``[(score, page), …]`` for pages that matched, unsorted.
+        """
+        frequency, average, total = corpus
+        scored = []
+        for page, counted in enumerate(index.counted):
+            running = 0.0
+            for term in wanted:
+                found = counted.get(term, 0)
+                if not found:
+                    continue
+                appears = frequency[term]
+                weight = math.log(1 + (total - appears + 0.5) / (appears + 0.5))
+                length = index.lengths[page] / average
+                running += weight * (found * (K1 + 1)) / (
+                    found + K1 * (1 - B + B * length))
+            if running:
+                scored.append((running, page))
+        return scored
+
     def search(self, query: str, book: str = "", limit: int = SEARCH_LIMIT) -> list:
         """The pages that best answer a query.
 
@@ -550,9 +667,11 @@ class Library:
         Returns:
             :class:`Hit` objects, best first. Empty when nothing matched,
                 which for a query of nothing but common words is the honest
-                answer.
+                answer. Scores are comparable across the books searched,
+                because they are computed against one corpus — see
+                :meth:`_corpus`.
         """
-        wanted = tokens(query)
+        wanted = query_tokens(query)
         if not wanted:
             return []
         if book:
@@ -561,12 +680,13 @@ class Library:
         else:
             searching = self.titles()
 
+        corpus = self._corpus(searching)
         found = []
         for title in searching:
             index = self.load(title)
             if not index:
                 continue
-            for score, page in index.score(wanted):
+            for score, page in self._score(index, wanted, corpus):
                 found.append(Hit(index.name, page, score,
                                  index.snippet(page, wanted),
                                  index.printed_label(page)))
@@ -602,3 +722,26 @@ def _extract_pages(path: str) -> list:
         return None
     return [document.getAllText(page).text()
             for page in range(document.pageCount())]
+
+
+_shelf = None
+
+
+def shelf(refresh: bool = False) -> Library:
+    """The app's one :class:`Library`, over the shelf in the settings.
+
+    Shared so that the indexes built for one question are still in memory
+    for the next. The harnesses make their own :class:`Library` with an
+    explicit shelf instead, which is why this is a convenience rather than
+    the only way in.
+
+    Args:
+        refresh: Build a new one, for after a book is added or removed.
+
+    Returns:
+        The library.
+    """
+    global _shelf
+    if _shelf is None or refresh:
+        _shelf = Library()
+    return _shelf

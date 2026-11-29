@@ -20,8 +20,15 @@ import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
+from collections.abc import Callable
+
+from prism import library, settings
 from prism.items import LineItem, PointItem
 from prism.sexpr import SexprError, parse
+
+#: How much of a search hit's snippet the console prints. The library keeps
+#: more than this; a console that prints it all buries the next hit.
+_SNIPPET_IN_CONSOLE = 170
 
 
 class CommandError(Exception):
@@ -91,6 +98,10 @@ class CommandInterpreter:
         #: which a closure *replaces* rather than extends, so it would never
         #: grow for a function that calls itself.
         self._depth = 0
+        #: What turns the Book panel, set by ``MainWindow``. None when there
+        #: is no panel to turn — headless, or the console used on its own —
+        #: and then ``(book …)`` says so rather than failing oddly.
+        self._book_handler = None
         self._forms = {
             "add": self._form_add,
             "clear": self._form_clear,
@@ -129,6 +140,8 @@ class CommandInterpreter:
             "repeat": self._form_repeat,
             "range": self._form_range,
             "help": self._form_help,
+            "find": self._form_find,
+            "book": self._form_book,
         }
 
     # -- Entry point -------------------------------------------------------
@@ -137,7 +150,7 @@ class CommandInterpreter:
     NON_RECORDING = {
         "ls", "help", "points", "lines", "meets", "lines-through", "points-on",
         "points-off", "diff", "without", "intersect", "take", "last", "lambda",
-        "range",
+        "range", "find", "book",
     }
 
     def execute(self, text: str) -> str:
@@ -467,6 +480,158 @@ class CommandInterpreter:
 
     # -- Forms -------------------------------------------------------------
 
+    # -- The books ---------------------------------------------------------
+
+    def set_book_handler(self, handler: Callable | None) -> None:
+        """Say what turns the Book panel.
+
+        The same bargain as :meth:`prism.canvas.scene.CanvasScene.set_command_runner`:
+        the interpreter asks for something to happen and is told whether it
+        did, so it stays usable with no window around it.
+
+        Args:
+            handler: Called as ``handler(book, page)`` with a book name and a
+                zero-based PDF page, or ``-1`` to switch books without
+                moving; returns whether it found the book.
+        """
+        self._book_handler = handler
+
+    def _form_find(self, args) -> str:
+        """Search the books on the shelf for a phrase.
+
+        ``(find <words…>)`` searches the whole shelf; ``(find -in <book>
+        <words…>)`` searches one. Inspection, so it records nothing into a
+        script.
+
+        The first search of a book builds its page index, which is about
+        0.6s; after that it is milliseconds, and cached between sessions.
+
+        Args:
+            args: The words to look for, optionally after ``-in <book>``.
+
+        Returns:
+            The pages that answered, best first, each with a snippet.
+        """
+        book = ""
+        words = []
+        position = 0
+        while position < len(args):
+            token = str(args[position])
+            if token.lower() in ("-in", "-book"):
+                position += 1
+                if position >= len(args):
+                    raise CommandError(
+                        "(find -in <book> <words…>) needs a book after -in")
+                book = str(args[position])
+            else:
+                words.append(token)
+            position += 1
+        query = " ".join(words).strip()
+        if not query:
+            raise CommandError("(find <words…>) needs something to look for")
+
+        shelf = library.shelf()
+        if not shelf.titles():
+            return "There are no books on the shelf — Settings → Add Book…."
+        if book and settings.find_book(book) < 0:
+            return self._no_such_book(book)
+
+        hits = shelf.search(query, book=book)
+        if not hits:
+            where = f" in {book}" if book else ""
+            return f"Nothing{where} for “{query}”."
+        lines = [f"{len(hits)} page{'s' if len(hits) > 1 else ''} for “{query}”:"]
+        for hit in hits:
+            lines.append(f"  {hit.where()}")
+            lines.append(f"    {hit.snippet[:_SNIPPET_IN_CONSOLE]}")
+        return "\n".join(lines)
+
+    def _form_book(self, args) -> str:
+        """Report on the open book, or turn to one.
+
+        ``(book)`` says what is open and where. ``(book <name>)`` turns to a
+        book, keeping its own page. ``(book <name> <printed>)`` turns to a
+        page by the number **the book prints**, which is what a reader and
+        the book's own index both quote; ``(book <name> -pdf <n>)`` turns to
+        a PDF page index instead, for the front matter and anywhere the
+        printed numbering cannot be read.
+
+        Args:
+            args: A book name, optionally a page, optionally ``-pdf``.
+
+        Returns:
+            Where the panel ended up, or why it could not go there.
+        """
+        if not args:
+            return self._describe_book()
+        tokens = [str(arg) for arg in args]
+        by_index = any(token.lower() in ("-pdf", "-index") for token in tokens)
+        tokens = [token for token in tokens
+                  if token.lower() not in ("-pdf", "-index")]
+        name = tokens[0] if tokens else ""
+        wanted = tokens[1] if len(tokens) > 1 else ""
+
+        if settings.find_book(name) < 0:
+            return self._no_such_book(name)
+        shelf = library.shelf()
+
+        page = -1
+        if wanted:
+            if by_index:
+                try:
+                    page = int(wanted)
+                except ValueError:
+                    raise CommandError(f"“{wanted}” is not a page number")
+            else:
+                page = shelf.page_of_label(name, wanted)
+                if page < 0:
+                    return (f"{name} prints no page {wanted}. "
+                            f"(book {name} -pdf <n>) turns to a PDF page.")
+
+        if self._book_handler is None:
+            return "There is no Book panel open to turn."
+        if not self._book_handler(name, page):
+            return self._no_such_book(name)
+        if page < 0:
+            return self._describe_book()
+        return self._describe_book()
+
+    def _describe_book(self) -> str:
+        """What is open, and where in it.
+
+        Returns:
+            One line, or an invitation when the shelf is empty.
+        """
+        shelf_entries = settings.books()
+        if not shelf_entries:
+            return "There are no books on the shelf — Settings → Add Book…."
+        current = settings.current_book()
+        if not 0 <= current < len(shelf_entries):
+            return "No book is open."
+        name = shelf_entries[current]["name"]
+        page = settings.book_page()
+        label = library.shelf().printed_label(name, page)
+        where = f"printed page {label} (PDF page {page})" if label else f"PDF page {page}"
+        others = [entry["name"] for entry in shelf_entries if entry["name"] != name]
+        trailing = f"\nAlso on the shelf: {', '.join(others)}." if others else ""
+        return f"{name}, {where}.{trailing}"
+
+    def _no_such_book(self, name: str) -> str:
+        """Say that a book was not found, and what is there instead.
+
+        Args:
+            name: What was asked for.
+
+        Returns:
+            The message. A name matching several books is as much a miss as
+                one matching none, so this covers both.
+        """
+        titles = [entry["name"] for entry in settings.books()]
+        if not titles:
+            return "There are no books on the shelf — Settings → Add Book…."
+        return (f"No single book matches “{name}”. On the shelf: "
+                f"{', '.join(titles)}.")
+
     def _form_help(self, args) -> str:
         return (
             "Commands are S-expressions, e.g. (add horizon 1/3).\n"
@@ -492,6 +657,14 @@ class CommandInterpreter:
             "  (point <line> <line>)       the point where two lines meet\n"
             "  (point <line> infinity)     the point at infinity it runs to;\n"
             "                              parallel lines all share one\n"
+            "  (find <words…>)             pages of the books on the shelf\n"
+            "                              that answer a phrase;\n"
+            "                              (find -in <book> …) one book\n"
+            "  (book)                      which book is open, and where\n"
+            "  (book <book> [<printed>])   turn to a book, and to the page\n"
+            "                              it prints as that number;\n"
+            "                              (book <book> -pdf <n>) turns to\n"
+            "                              a PDF page index\n"
             "  (canvas <property> <value>) a property of the canvas itself;\n"
             "                              (canvas) lists them. So far:\n"
             "                              auto-intersect true/false\n"

@@ -88,6 +88,9 @@ class MainWindow(QMainWindow):
         self.scripts.raise_()
         # The console's >> hands the session over to the editor.
         self.console.set_append_handler(self._append_to_script)
+        # (book …) turns the reader, the same way choosing from the shelf
+        # dropdown does. The interpreter only asks; the panel decides.
+        self.console.interpreter().set_book_handler(self._show_book_place)
 
         self._tool_actions: dict[Tool, QAction] = {}
         self._create_actions()
@@ -652,6 +655,25 @@ class MainWindow(QMainWindow):
         set_scripts_dir(folder)
         self.scripts.refresh()
         self.statusBar().showMessage(f"Scripts now default to {folder}", 5000)
+
+    def _show_book_place(self, book: str, page: int) -> bool:
+        """Turn the Book panel to a book, and to a page of it.
+
+        The console's ``(book …)`` form reaches the reader through here, so
+        that the interpreter never holds a widget.
+
+        Args:
+            book: A book name, or part of one.
+            page: A zero-based PDF page, or ``-1`` to switch without moving.
+
+        Returns:
+            Whether the book was found.
+        """
+        self.book.show()
+        self.book.raise_()
+        if page < 0:
+            return self.book.show_book(book)
+        return self.book.show_place(book, page)
 
     def _add_book(self) -> None:
         self.book.add_book()

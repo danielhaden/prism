@@ -911,6 +911,88 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   seam is the **turn**, so a local model slots in by implementing
   `stream_turn` alone.
 
+## The books, searchable (`prism/library.py`)
+
+- **The shelf is searchable by content**, because the question a reader has
+  is "where does Coxeter prove the fundamental theorem", not "what is on
+  page 95". Both books carry a text layer — they are scans, but OCR'd ones
+  — so `QPdfDocument.getAllText` is enough and **nothing new is installed**.
+  Whicher is 296 pages and 480k characters, Coxeter 175 and 301k.
+- **The text is extracted once into plain Python data, and that is the
+  decision the rest hangs on.** Searching then touches no Qt at all, so the
+  Assistant's worker thread can answer a search without marshalling
+  anything back to the GUI thread — the deadlock CLAUDE.md warns about
+  under **The Assistant** simply does not arise for the read-only half.
+  Only `Library.load` goes near `QPdfDocument`. Checked from a bare
+  `threading.Thread`.
+- **Ranking is BM25 over pages** — no embeddings, no store, no dependency.
+  At 471 pages that is the right size of tool.
+- **BM25 wants one corpus, and the shelf is the corpus.** Scoring each book
+  against its own statistics looked reasonable and ranked disastrously:
+  Coxeter says "projective" on nearly every page, so the term reads as
+  uninformative *within Coxeter* while Whicher's rarer usage scores high,
+  and a shelf-wide search for "the fundamental theorem of projective
+  geometry" returned **five Whicher pages and no Coxeter** though Coxeter
+  states the theorem verbatim. `Library._corpus` is therefore shelf-wide
+  and memoised by the set of books searched.
+- **`STOP_WORDS` was measured, not assumed.** "where does Coxeter prove the
+  fundamental theorem" put an exercises page at rank 1 and the real chapter
+  at rank 4; dropping the query's own filler puts Coxeter printed page 38
+  at rank 1 with all four hits in the right book. A query of nothing but
+  filler keeps its words (`query_tokens`), since answering "the one" badly
+  beats answering it not at all.
+- **Known and left alone, with the evidence**: rank 1 is sometimes the
+  *contents* page (`Desargues theorem` → Coxeter's table of contents), and
+  a bare phrase query can still favour the wrong book
+  ("the fundamental theorem of projective geometry" → Whicher at 1,
+  Coxeter's statement at 3). Two fixes were considered and not made: a
+  phrase-proximity bonus would help the second case but makes contents
+  pages win *more*, since a contents line has the query's words adjacent;
+  and down-weighting front matter would hurt the assistant, for which
+  Coxeter's own index is the best concept-to-page map in the building. The
+  design answer is that the assistant **reads the candidates** before
+  answering, which is why the top five matters and rank 1 does not.
+- **A printed page number is not the PDF page index**, and a printed page is
+  a *label*, a string. Coxeter runs a constant offset of 11; Whicher prints
+  chapter-relative labels like `IV/116`. An offset is believed only when a
+  fifth of the book agrees (`_OFFSET_CONFIDENCE`) — one stray footer number
+  means nothing — and front matter prints nothing and says so rather than
+  guessing.
+- **The OCR is dirty** (`CORRELAnONS`, `dis` for `d is`), which is why
+  scoring is tokenised and why a "find this sentence verbatim" feature
+  would disappoint.
+- Indexes cache under the app-data directory against the file's size and
+  mtime: **0.61s to build Coxeter, 0.008s to read it back**. A cache that is
+  stale, of another version, or unreadable is ignored rather than trusted —
+  it is a saving, never a reason to fail. `PRISM_LIBRARY_CACHE` overrides
+  the location.
+- `library.shelf()` is the app's one `Library`, so indexes built for one
+  question are still in memory for the next; the harnesses make their own
+  with an explicit shelf instead.
+- **`match_book` is the one rule for naming a book**, shared by the library,
+  `settings.find_book` and the console: a case-insensitive substring of the
+  display name, then of the filename. **Several matches is no match** —
+  "geometry" is in both titles on this shelf, and turning to one of them
+  arbitrarily would be worse than saying so.
+
+### `(find …)` and `(book …)`
+
+- **`(find <words…>)`** searches the shelf, `(find -in <book> <words…>)` one
+  book. Inspection, so both are in `NON_RECORDING`: a script that replays a
+  construction should not flip your book.
+- **`(book)`** says what is open and where. **`(book <book> [<printed>])`**
+  turns to a book and to the page it **prints** as that number — what a
+  reader and the book's own index both quote — and `(book <book> -pdf <n>)`
+  turns to a PDF page index, for front matter and anywhere the printed
+  numbering can't be read. A page the book doesn't print is refused *with
+  the remedy* rather than silently clamped.
+- **The interpreter never holds a widget.** `set_book_handler` is the same
+  bargain as `set_command_runner`: it asks for something and is told whether
+  it happened, so `(find …)` still works with no window and `(book …)` says
+  "there is no Book panel open to turn" instead of failing oddly.
+  `MainWindow._show_book_place` raises the dock before turning it, since a
+  page turned behind the Scripts tab is a page nobody sees.
+
 ## Panels
 
 - **Console** (bottom).
