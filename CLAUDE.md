@@ -573,6 +573,24 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   target line is refused, because every join from a point on a line is that
   line again and the whole range would collapse to one point. The refusal
   explains the product rule, which is the only place a user meets it.
+- **Either line, either way.** Calling one on a point of the line it *ends*
+  on runs it backwards — `(phi C)` is `A` when `(phi A)` is `C`. The
+  correspondence has no direction; only the way it was written does.
+  `Perspectivity.reversed()` swaps the two lines and keeps the centre (the
+  join that carries a point one way carries it back), and
+  `Projectivity.reversed()` reverses each step *and* their order — the product
+  of the inverses in the opposite order. `_facing` reads the direction off the
+  point rather than taking it as an argument, which is what lets `(map …)`,
+  `(define …)` and a bare call all stay as they were.
+  The one ambiguous case is a point on **both** end lines, which is where they
+  cross. For a single perspectivity that is no ambiguity at all — the crossing
+  corresponds to itself, both readings agree — and that is checked. For a
+  longer chain the two readings differ, and **the written order wins**; the
+  remedy for wanting the other is to write the product the other way round,
+  which the guide shows. A refusal would have been the other option; it was
+  rejected because the natural reading of a named map is the direction it was
+  written in, and a refusal with a remedy the user must type anyway is just a
+  slower way of getting there.
 - **A projectivity is a value, which is why there is so little code.**
   `(define …)`, calling by name, and `(map …)` all came free: the only wiring
   was adding `Projectivity` beside `Lambda` in `_eval` and `_apply`. Both forms

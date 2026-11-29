@@ -61,6 +61,20 @@ that line again, so a centre on either one would send the whole range to a
 single point — the console refuses it rather than drawing something that means
 nothing.
 
+Calling it on a point gives that point's correspondent, and **either line will
+do**:
+
+```
+(define p (perspectivity C l m))
+(p A)      A on l, the answer on m
+(p B)      B on m, the answer on l
+```
+
+The correspondence is between the two ranges, and the same join reads it in
+both directions — so the point decides which way it is read. `from` and `to`
+name the lines; they are not a restriction on the caller. The one point the
+two lines share is their crossing, and it corresponds to itself.
+
 A **projectivity** is a product of perspectivities. Two of them suffice for any
 two distinct lines, and the line their intermediate range lies on is the
 **axis** — Coxeter's "intermediary line" (§1.6, printed page 11):
@@ -86,6 +100,25 @@ Note which centre comes first. `C` lies on `n`, so it is `C` that projects *off*
 `l` and onto the axis; then `A`, which lies on `l`, carries the axis onto `n`.
 Each centre belongs to the line the *other* step touches. Getting them the wrong
 way round is refused with an explanation rather than quietly accepted.
+
+A chain reads backwards too. `C` lies on `n`, the line `phi` ends on, so
+calling `phi` on it runs the steps the other way:
+
+```
+(phi C)        A, the point C corresponds to
+(phi (phi X))  X again
+```
+
+The direction is read off the point, not asked for. A point on **both** end
+lines — which is to say their crossing, when `l` and `n` cross — is the one
+case where the two readings differ, and there the order the product was
+written in wins. To read it the other way, write the product the other way
+round:
+
+```
+(define phi-back (projectivity (perspectivity A n m)
+                               (perspectivity C m l)))
+```
 
 A projectivity is a value, so it keeps the company of the other values:
 

@@ -83,9 +83,24 @@ class Perspectivity:
         self.source = source
         self.target = target
 
+    def reversed(self) -> "Perspectivity":
+        """The same correspondence, read from the other line.
+
+        A perspectivity is a relation between two ranges, not a procedure
+        run on one of them: the join that carries a point of the source to
+        the target is the join that carries that point of the target back.
+        So the inverse is the perspectivity from the **same centre**, with
+        the lines swapped — nothing else changes, and nothing new is drawn.
+        """
+        return Perspectivity(self.centre, self.target, self.source)
+
 
 class Projectivity:
-    """A chain of perspectivities, applied in order.
+    """A chain of perspectivities, applied in order — or in reverse.
+
+    The chain is written in an order, but the correspondence it holds has no
+    direction: a point on the line it ends on is carried back to the line it
+    starts from by running the steps the other way (:meth:`reversed`).
 
     Every projectivity relating ranges on two distinct lines is the product of
     two perspectivities, and the line their intermediate range lies on is its
@@ -129,6 +144,17 @@ class Projectivity:
             The intermediate lines, in order; empty for a perspectivity.
         """
         return [step.target for step in self.steps[:-1]]
+
+    def reversed(self) -> "Projectivity":
+        """The chain run the other way: each step reversed, in reverse order.
+
+        The product of the inverses, in the opposite order, which is the
+        inverse of the product. It keeps the name, so a message about a step
+        still says which projectivity the caller asked for.
+        """
+        return Projectivity(
+            [step.reversed() for step in reversed(self.steps)], self.name
+        )
 
     def described(self, name: Callable) -> str:
         """How it reads back, in the form it would be typed in.
@@ -797,7 +823,8 @@ class CommandInterpreter:
             "  (draw-cevians <tri> <line>) from each crossing on the line,\n"
             "                              an edge to the vertex lacking one\n"
             "  (perspectivity <c> <l> <m>) the range on l projected from c\n"
-            "                              onto m; a value, call it on a point\n"
+            "                              onto m; a value — call it on a\n"
+            "                              point of either line, either way\n"
             "  (projectivity <persp> …)    their product, in order — the\n"
             "                              middle line is its axis\n"
             "  (points) / (lines)          everything on the canvas\n"
@@ -1385,7 +1412,13 @@ class CommandInterpreter:
         not a drawing: nothing is constructed until it is called on a point::
 
             (define p (perspectivity C L1 L2))
-            (p A)
+            (p A)      ; A on L1, the answer on L2
+            (p B)      ; B on L2, the answer on L1
+
+        Either line will do. The correspondence is between the two ranges,
+        and the same join reads it in both directions, so the point decides
+        which way it is read — "from" and "to" name the lines, not a
+        restriction on the caller.
 
         The centre must lie on neither line, and that is the check worth
         having. Every join from a point *on* a line is the line itself, so a
@@ -1401,8 +1434,9 @@ class CommandInterpreter:
             raise CommandError(
                 "Usage: (perspectivity <centre> <from-line> <to-line>)\n"
                 "  e.g. (perspectivity C L1 L2)\n"
-                "  The centre lies on neither line. It is a value — call it\n"
-                "  on a point to carry that point across."
+                "  The centre lies on neither line. It is a value — call\n"
+                "  it on a point of either line to get the corresponding\n"
+                "  point on the other."
             )
         centre = self._as_point(args[0])
         source = self._as_line(args[1])
@@ -1489,31 +1523,22 @@ class CommandInterpreter:
         reused rather than drawn over, which is what lets a projectivity be
         mapped across a whole range without stacking lines on it.
 
+        A point on **either** of the two lines has a corresponding point:
+        the chain is run forwards for a point on the line it starts from,
+        and backwards for one on the line it ends on. See :meth:`_facing`.
+
         Args:
             projectivity: The chain to carry it through.
-            argument: The point to start from, which must lie on the first
-                step's line.
+            argument: The point to start from, which must lie on one of the
+                two lines the chain relates.
 
         Returns:
-            The corresponding point, on the last step's line.
+            The corresponding point, on the other line.
         """
         point = self._as_point(argument)
         named = projectivity.name or "that projectivity"
-        for step in projectivity.steps:
+        for step in self._facing(projectivity, point, named):
             self._step_still_there(step, named)
-            if not any(
-                other is step.source
-                for other in self.scene.lines_through(point)
-            ):
-                raise CommandError(
-                    f"{self._point_name(point)} is not on "
-                    f"{self._line_name(step.source)}, the line this step "
-                    "projects from, so it is not in the range being carried. "
-                    "The figure has to say the point is on the line — a "
-                    "crossing on it, or a point made with (point "
-                    f"{self._line_name(step.source)} <fraction>) — rather "
-                    "than merely looking as though it is."
-                )
             if step.centre.center() == point.center():
                 raise CommandError(
                     f"{self._point_name(point)} is exactly where the centre "
@@ -1549,6 +1574,47 @@ class CommandInterpreter:
                 )
             point = image
         return point
+
+    def _facing(
+        self, projectivity: Projectivity, point: PointItem, named: str
+    ) -> list:
+        """Which way to run a projectivity for this point, as its steps.
+
+        A perspectivity is a correspondence, not a procedure: the join that
+        carries a point of one line to the other carries a point of the
+        other back. So a point on either end line has a corresponding point,
+        and the direction is read off the point rather than asked for.
+
+        Which way the chain was written decides only one case — a point on
+        **both** end lines, which is where they cross. For a single
+        perspectivity there is nothing to decide: the crossing corresponds
+        to itself either way. For a longer chain the two readings differ,
+        and the order the product was written in wins; the other reading is
+        had by writing the product the other way round.
+
+        Args:
+            projectivity: The chain about to be run.
+            point: The point to carry.
+            named: What to call the projectivity in a message.
+
+        Returns:
+            Its steps, in the order to apply them.
+        """
+        on = self.scene.lines_through(point)
+        if any(line is projectivity.source() for line in on):
+            return projectivity.steps
+        if any(line is projectivity.target() for line in on):
+            return projectivity.reversed().steps
+        raise CommandError(
+            f"{self._point_name(point)} is on neither "
+            f"{self._line_name(projectivity.source())} nor "
+            f"{self._line_name(projectivity.target())}, the two lines "
+            f"{named} relates, so it has no corresponding point under it. "
+            "The figure has to say the point is on one of them — a crossing "
+            "on it, or a point made with (point "
+            f"{self._line_name(projectivity.source())} <fraction>) — rather "
+            "than merely looking as though it is."
+        )
 
     def _step_still_there(self, step: Perspectivity, named: str) -> None:
         """Refuse a step whose centre or lines have left the canvas.
@@ -2458,8 +2524,10 @@ class CommandInterpreter:
         if isinstance(callee, Projectivity):
             if len(args) != 1:
                 raise CommandError(
-                    f"{callee.name or named} takes one point — the point on "
-                    f"{self._line_name(callee.source())} to carry across."
+                    f"{callee.name or named} takes one point — one on "
+                    f"{self._line_name(callee.source())} or on "
+                    f"{self._line_name(callee.target())}, to carry across to "
+                    "the other."
                 )
             return self._carry(callee, args[0])
         if not isinstance(callee, Lambda):
