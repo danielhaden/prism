@@ -69,3 +69,19 @@ restart. Expected: it keeps the page and the layout.
 Kept rather than removed. The second report is what established that the
 fault is seen across restarts too, and the words above are the ones that
 were actually said about it.
+
+## PB-3 · Creating a point or line with the canvas tools logs no command
+
+- **Status**: open
+- **Logged**: 2026-11-28, from the Assistant panel, drafted by Ollama · llama3.2:latest
+- **Seen on**: a4421f7
+
+Clicking the canvas with the point or line tool makes the element but writes
+nothing to the console, so the construction is missing from the session's
+script.
+
+Expected: the same as every other canvas action — it runs as a console
+command and is recorded, so a figure built by clicking replays as one built
+by typing.
+
+> Reported as: Lets log an issue: when I use the buttons to create a point or line with the mouse in the canvas, the command is not logged in the console. It should be.
