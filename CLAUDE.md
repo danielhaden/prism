@@ -905,6 +905,37 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   cannot lose somebody else's. `head_commit()` reads `.git` **directly**
   rather than shelling out to git — an app that runs a subprocess on a
   button press is an app that hangs when the subprocess does.
+- **The assistant can look things up in the books, and turn the reader.**
+  Two more fences: a ```` ```find ```` block is a search (Prism runs it and
+  puts the results back as the **next turn**), and a ```` ```book ```` block
+  naming a book and a printed page turns the Book panel there. See **The
+  books, searchable** for the index behind them.
+- **Fences rather than tool calling, deliberately.** A 3B local model cannot
+  keep to a JSON tool protocol — measured repeatedly on llama3.2, which
+  mangles even the single `issue` block — but it can write a fenced block,
+  because that is the only thing the panel has ever asked of it. The round
+  trip is the same mechanism as a first question: `_start_worker` was lifted
+  out of `send` so a looked-up answer is delivered by exactly the same path.
+- **Turning a page is the one thing the assistant may simply do.** Reading a
+  book is not an action anybody needs protecting from, and it is undone by
+  turning back — so unlike a script, it needs no button. It still goes
+  through the console's own `(book …)` form, so the assistant turning a page
+  is the same act as typing it, and the interpreter stays the only thing
+  holding the panel.
+- **`SEARCH_ROUNDS` is 2**: one search and one chance to narrow it. Without
+  a cap, a model that cannot find a thing searches for it until the context
+  runs out; after the cap the status says it searched twice and is answering
+  from what it has.
+- **A search goes two places on purpose** — into the next turn, which the
+  model reads, and into the transcript as a note, which is what makes the
+  answer checkable. An assistant that quotes a page nobody saw it find is
+  one you have to take on trust.
+- **Known wrinkle, not yet decided**: the books section lives in the
+  **role**, as the `issue` instructions do, so a custom prompt written
+  before this (or from scratch) will not know the two fences exist — the
+  mechanism still works, but nothing tells the model to use it. The command
+  reference avoids this by being appended rather than written; whether
+  Prism's *protocols* should be appended the same way is the open question.
 - **This is "Mode A"** of the design we settled on: conversational, no tools.
   Mode B — the model driving the canvas through `run_prism_command`, with a
   `look_at_canvas` screenshot tool — is the next step, and `backends.py`'s

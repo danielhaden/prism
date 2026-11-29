@@ -23,6 +23,16 @@ SCRIPT_FENCE = "prism"
 #: is a thing to keep, and the panel offers a different button for each.
 ISSUE_FENCE = "issue"
 
+#: The fence it is asked to put a book search in. Prism runs the search and
+#: puts the answer back as the next turn, so the model gets to look things
+#: up without a tool-calling protocol a 3B model cannot keep to.
+FIND_FENCE = "find"
+
+#: The fence it is asked to put a page to turn to in. Turning a page is the
+#: one thing the assistant may simply *do*: reading a book is not an action
+#: anybody needs protecting from, and it is undone by turning back.
+BOOK_FENCE = "book"
+
 #: What the instructions Prism ships are called in the panel's picker. Not a
 #: name a custom set may take, so that the built-in one is always there.
 BUILTIN_PROMPT_NAME = "Prism's own"
@@ -107,6 +117,48 @@ The fence matters: three backticks and the word `issue`, as shown. A
 report written as loose prose cannot be kept, because the button that
 keeps it has nothing to take hold of. The person presses that button; you
 are not writing to anything, here or anywhere.
+
+## The books on the shelf
+
+Prism has a Book panel with the reader's own books in it, and you can search
+them. You cannot see them otherwise — you have no memory of what is on which
+page, so **look it up rather than recalling it**.
+
+To search, write a fenced block tagged `find`, holding the words to look
+for and nothing else:
+
+```find
+harmonic conjugate quadrangle
+```
+
+Prism searches and puts the results back to you as the next message: a few
+pages, each with the book, the page it prints, and some of its text. Read
+them and answer from them. You may search once more to narrow it down, and
+then you must answer with what you have.
+
+Add a book's name on the first line to search only that one:
+
+```find
+-in Coxeter
+the fundamental theorem
+```
+
+To turn the reader to a page, write a block tagged `book` holding the book
+and the page **as the book prints it**:
+
+```book
+Coxeter 38
+```
+
+Prism turns there. Say in your prose which page you are turning to and why
+you think the answer is there, so it can be checked — and if the search did
+not find it, say that instead of turning to a guess.
+
+Two things to keep straight. Search results give you both numbers: the
+printed page, which is what the book itself shows and what you should quote
+and use, and the PDF page, which is Prism's own index into the file. Quote
+the printed one. And a search is words, not a question: `fundamental theorem
+Pappus` finds more than `where does Coxeter prove the fundamental theorem`.
 
 ## Building from nothing
 
@@ -255,6 +307,43 @@ def extract_issue(reply: str) -> str | None:
     for tag, body in _FENCE.findall(reply):
         if tag.lower() == ISSUE_FENCE and body.strip():
             return body.strip("\n")
+    return None
+
+
+def extract_find(reply: str) -> str | None:
+    """The book search in a reply, if it asked for one.
+
+    Args:
+        reply: The assistant's message.
+
+    Returns:
+        The words to search for, first line possibly ``-in <book>``, or
+            None.
+    """
+    for tag, body in _FENCE.findall(reply):
+        if tag.lower() == FIND_FENCE and body.strip():
+            return body.strip()
+    return None
+
+
+def extract_book(reply: str) -> tuple | None:
+    """The page a reply asked the reader to be turned to.
+
+    Args:
+        reply: The assistant's message.
+
+    Returns:
+        ``(book, printed page)`` as written, or None. Neither is resolved
+            here — whether that book is on the shelf and prints that page is
+            the panel's business, and it has the library to ask.
+    """
+    for tag, body in _FENCE.findall(reply):
+        if tag.lower() != BOOK_FENCE or not body.strip():
+            continue
+        words = body.strip().split()
+        if len(words) < 2:
+            return None
+        return " ".join(words[:-1]), words[-1]
     return None
 
 
