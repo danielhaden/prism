@@ -85,3 +85,50 @@ command and is recorded, so a figure built by clicking replays as one built
 by typing.
 
 > Reported as: Lets log an issue: when I use the buttons to create a point or line with the mouse in the canvas, the command is not logged in the console. It should be.
+
+## PB-4 · Nesting a form that creates something leaves a stray duplicate
+
+- **Status**: open
+- **Logged**: 2026-11-29, from Claude Code
+- **Seen on**: b7b9387
+
+Several forms read the same argument twice — once to see what sort of thing it
+is, once to coerce it — and an argument that is itself a *creating* form runs
+both times. The second element is the one used; the first is left on the canvas,
+unlabelled and stacked exactly underneath, where nothing points at it.
+
+Measured on b7b9387, headless, one horizon line on the canvas:
+
+| command | elements after | should be |
+| --- | --- | --- |
+| `(label (point L1 1/3) Q)` | 2 points | 1 |
+| `(hide (point L1 1/3))` | 2 points | 1 |
+| `(rm (point L1 1/3))` | 1 point | 0 |
+| `(point L1 (add-line 70 (list P1)))` | 3 lines | 1 |
+
+`(format (point L1 1/3) 2)` is clean, so it is not every form.
+
+Expected: a nested form runs **once**, however the form around it reads its
+argument. Nesting is the language's premise — "Commands are S-expressions, so
+they compose" is the first line of `prism/commands.py` — so a form that runs its
+argument twice quietly contradicts it.
+
+Root cause: the pattern at `prism/commands.py:1917`, and the same shape at
+`:1867` and `:1054`:
+
+```python
+value = self._value(args[0])         # the nested form runs, and creates
+...
+element = self._as_element(args[0])  # it runs again, and creates again
+```
+
+`_as_element`, `_as_line` and friends take the *raw* argument and call `_value`
+on it themselves, so passing them `args[n]` a second time re-evaluates it. The
+fix is to coerce the value already in hand rather than the expression, which
+wants a value-taking counterpart to each `_as_*` helper. `(hide …)` reaches it
+by another path (`_each`), so the audit should be of every form, not only the
+three found by grepping for this shape.
+
+Found while answering a question about how to put a point on a line, not from
+the panel: the stray points showed up in a `(points-on …)` list that had two
+points stacked at the same place.
