@@ -60,6 +60,96 @@ class Lambda:
         return f"<Lambda {self.name or '?'}({', '.join(self.params)})>"
 
 
+class Perspectivity:
+    """A range on one line carried from a point onto another line.
+
+    Coxeter's perspectivity (§1.6, printed page 10): the join of the centre
+    to each point of the source line meets the target line in the
+    corresponding point.
+
+    The centre lies on **neither** line. A centre on either one would carry
+    the whole range to that single point, because every join from a point on
+    a line is that line again — a correspondence in name only.
+    """
+
+    def __init__(self, centre: PointItem, source: LineItem, target: LineItem):
+        """
+        Args:
+            centre: The point the range is projected from.
+            source: The line the range starts on.
+            target: The line it is carried to.
+        """
+        self.centre = centre
+        self.source = source
+        self.target = target
+
+
+class Projectivity:
+    """A chain of perspectivities, applied in order.
+
+    Every projectivity relating ranges on two distinct lines is the product of
+    two perspectivities, and the line their intermediate range lies on is its
+    **axis** — Coxeter's "intermediary line" (§1.6, printed page 11; the axis
+    again at §4.3, printed page 37). A single perspectivity is already a
+    projectivity, the simplest kind, so one class is both and a one-step chain
+    is not a special case.
+
+    What is kept is the **relation**, not a matrix: a step is applied by
+    actually drawing the join and taking the crossing, so the image is a
+    crossing on the canvas and the whole correspondence moves when the figure
+    moves. The cost is that a step can fail for reasons a matrix would not
+    have — a crossing off the frame has nowhere to be marked — and those are
+    reported rather than approximated.
+    """
+
+    def __init__(self, steps: list, name: str = None):
+        """
+        Args:
+            steps: The perspectivities, in the order they apply.
+            name: Set by ``(define …)``, so messages can name it.
+        """
+        self.steps = list(steps)
+        #: Set by ``(define …)``, so messages can name it.
+        self.name = name
+
+    def source(self) -> LineItem:
+        """The line a point must start on."""
+        return self.steps[0].source
+
+    def target(self) -> LineItem:
+        """The line the corresponding point lands on."""
+        return self.steps[-1].target
+
+    def axes(self) -> list:
+        """The lines the intermediate ranges lie on, between the steps.
+
+        For the two-perspectivity product this is the one axis.
+
+        Returns:
+            The intermediate lines, in order; empty for a perspectivity.
+        """
+        return [step.target for step in self.steps[:-1]]
+
+    def described(self, name: Callable) -> str:
+        """How it reads back, in the form it would be typed in.
+
+        Args:
+            name: Gives an element's console name, e.g. ``L1``.
+
+        Returns:
+            The text, as one form.
+        """
+        steps = " ".join(
+            f"(perspectivity {name(step.centre)} {name(step.source)} "
+            f"{name(step.target)})"
+            for step in self.steps
+        )
+        return steps if len(self.steps) == 1 else f"(projectivity {steps})"
+
+    def __repr__(self) -> str:
+        return f"<Projectivity {self.name or '?'} in {len(self.steps)} step(s)>"
+
+
 def parse_fraction(text: str) -> float | None:
     """Read a 0-1 position written as a fraction or a decimal.
 
@@ -142,6 +232,8 @@ class CommandInterpreter:
             "help": self._form_help,
             "find": self._form_find,
             "book": self._form_book,
+            "perspectivity": self._form_perspectivity,
+            "projectivity": self._form_projectivity,
         }
 
     # -- Entry point -------------------------------------------------------
@@ -150,7 +242,7 @@ class CommandInterpreter:
     NON_RECORDING = {
         "ls", "help", "points", "lines", "meets", "lines-through", "points-on",
         "points-off", "diff", "without", "intersect", "take", "last", "lambda",
-        "range", "find", "book",
+        "range", "find", "book", "perspectivity", "projectivity",
     }
 
     def execute(self, text: str) -> str:
@@ -228,7 +320,7 @@ class CommandInterpreter:
             return form(expression[1:])
         # A built-in form wins over a name, so the language can't be shadowed.
         bound = self._lookup(head)
-        if isinstance(bound, Lambda):
+        if isinstance(bound, (Lambda, Projectivity)):
             return self._apply(bound, expression[1:], head)
         if bound is not None:
             raise CommandError(
@@ -273,7 +365,10 @@ class CommandInterpreter:
         with an error from deep inside Qt.
         """
         value = self._variables[name]
-        if isinstance(value, Lambda):
+        if isinstance(value, (Lambda, Projectivity)):
+            # Like a lambda, this is checked when it runs, not when it is
+            # looked up: (perspectivity …) holds elements, and saying so at
+            # the point of use names which one went.
             return value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value  # a number has nothing on the canvas to outlive
@@ -387,6 +482,8 @@ class CommandInterpreter:
         """A value as the user would recognise it, never a raw Python repr."""
         if isinstance(value, Lambda):
             return value.name or value.described()
+        if isinstance(value, Projectivity):
+            return value.name or value.described(self._element_name)
         if isinstance(value, (PointItem, LineItem)):
             return self._element_name(value)
         if isinstance(value, list):
@@ -699,6 +796,10 @@ class CommandInterpreter:
             "                              points (or a list of three)\n"
             "  (draw-cevians <tri> <line>) from each crossing on the line,\n"
             "                              an edge to the vertex lacking one\n"
+            "  (perspectivity <c> <l> <m>) the range on l projected from c\n"
+            "                              onto m; a value, call it on a point\n"
+            "  (projectivity <persp> …)    their product, in order — the\n"
+            "                              middle line is its axis\n"
             "  (points) / (lines)          everything on the canvas\n"
             "  (meets <lines>)             where those lines cross\n"
             "  (lines-through <point>)     the lines it lies on\n"
@@ -1275,6 +1376,202 @@ class CommandInterpreter:
             )
         return line
 
+    # -- Projectivities ----------------------------------------------------
+
+    def _form_perspectivity(self, args) -> Projectivity:
+        """``(perspectivity C L1 L2)`` — the range on L1 projected from C onto L2.
+
+        Coxeter's perspectivity, §1.6 (printed page 10). It is a **value**,
+        not a drawing: nothing is constructed until it is called on a point::
+
+            (define p (perspectivity C L1 L2))
+            (p A)
+
+        The centre must lie on neither line, and that is the check worth
+        having. Every join from a point *on* a line is the line itself, so a
+        centre on the source line carries the whole range to one point. It is
+        also the easy mistake to make in the two-perspectivity product, where
+        each centre belongs to the line the *other* step touches, and getting
+        it the wrong way round gives a figure that quietly means nothing.
+
+        Returns:
+            The perspectivity, as a one-step :class:`Projectivity`.
+        """
+        if len(args) != 3:
+            raise CommandError(
+                "Usage: (perspectivity <centre> <from-line> <to-line>)\n"
+                "  e.g. (perspectivity C L1 L2)\n"
+                "  The centre lies on neither line. It is a value — call it\n"
+                "  on a point to carry that point across."
+            )
+        centre = self._as_point(args[0])
+        source = self._as_line(args[1])
+        target = self._as_line(args[2])
+        if source is target:
+            raise CommandError(
+                "A perspectivity relates ranges on two distinct lines, and "
+                f"those are both {self._line_name(source)}."
+            )
+        on = self.scene.lines_through(centre)
+        for line, role in ((source, "projected from"), (target, "projected onto")):
+            if any(other is line for other in on):
+                raise CommandError(
+                    f"{self._point_name(centre)} lies on "
+                    f"{self._line_name(line)}, the line being {role}, so it "
+                    "is no centre of perspectivity for it: every join from a "
+                    "point on a line is that line again, and the whole range "
+                    "would go to the one point.\n"
+                    "  In the two-perspectivity product each centre lies on "
+                    "the line the other step touches, so to carry l to n by "
+                    "way of the axis m, project from the centre on n first."
+                )
+        return Projectivity([Perspectivity(centre, source, target)])
+
+    def _form_projectivity(self, args) -> Projectivity:
+        """``(projectivity <perspectivity> …)`` — their product, in order.
+
+        Two perspectivities suffice to relate ranges on any two distinct
+        lines, and that product is the projectivity; the line the intermediate
+        range lies on is its **axis**, Coxeter's "intermediary line" (§1.6,
+        printed page 11). Given centres A on l and C on n, and the axis m::
+
+            (define phi (projectivity (perspectivity C l m)
+                                      (perspectivity A m n)))
+            (phi X)
+
+        carries a point X of the range on l to its corresponding point on n —
+        and A itself to C, which is the pair the two centres are. Mapping it
+        over a range gives the corresponding points all at once::
+
+            (map phi (points-on l))
+
+        Each step must end on the line the next one starts from, so a chain
+        that does not join up is refused rather than half-drawn.
+
+        Returns:
+            The projectivity.
+        """
+        if not args:
+            raise CommandError(
+                "Usage: (projectivity <perspectivity> …)\n"
+                "  e.g. (projectivity (perspectivity C L1 L3)\n"
+                "                     (perspectivity A L3 L2))\n"
+                "  Each step carries the range to the line the next starts on;\n"
+                "  L3 there is the axis. Call the result on a point."
+            )
+        steps = []
+        for argument in args:
+            value = self._one(self._value(argument), "perspectivity")
+            if not isinstance(value, Projectivity):
+                raise CommandError(
+                    "A projectivity is a product of perspectivities, but that "
+                    f"is {self._describe(value)}. Write each step as "
+                    "(perspectivity <centre> <from-line> <to-line>)."
+                )
+            if steps and steps[-1].target is not value.steps[0].source:
+                raise CommandError(
+                    f"That step starts on "
+                    f"{self._line_name(value.steps[0].source)}, but the one "
+                    f"before it ends on {self._line_name(steps[-1].target)}. "
+                    "A projectivity is a chain: each step carries the range "
+                    "to the line the next one starts from."
+                )
+            steps.extend(value.steps)
+        return Projectivity(steps)
+
+    def _carry(self, projectivity: Projectivity, argument) -> PointItem:
+        """Carry a point through a projectivity, constructing as it goes.
+
+        Each step joins the centre to the point and takes where that join
+        crosses the step's target line. Both are real: the join is a line
+        bound to its ends and the image is a crossing, so the correspondence
+        holds when the figure is dragged. A join the figure already has is
+        reused rather than drawn over, which is what lets a projectivity be
+        mapped across a whole range without stacking lines on it.
+
+        Args:
+            projectivity: The chain to carry it through.
+            argument: The point to start from, which must lie on the first
+                step's line.
+
+        Returns:
+            The corresponding point, on the last step's line.
+        """
+        point = self._as_point(argument)
+        named = projectivity.name or "that projectivity"
+        for step in projectivity.steps:
+            self._step_still_there(step, named)
+            if not any(
+                other is step.source
+                for other in self.scene.lines_through(point)
+            ):
+                raise CommandError(
+                    f"{self._point_name(point)} is not on "
+                    f"{self._line_name(step.source)}, the line this step "
+                    "projects from, so it is not in the range being carried. "
+                    "The figure has to say the point is on the line — a "
+                    "crossing on it, or a point made with (point "
+                    f"{self._line_name(step.source)} <fraction>) — rather "
+                    "than merely looking as though it is."
+                )
+            if step.centre.center() == point.center():
+                raise CommandError(
+                    f"{self._point_name(point)} is exactly where the centre "
+                    f"{self._point_name(step.centre)} is, so there is no join "
+                    "to project along."
+                )
+            join = self._join(step.centre, point)
+            image = self.scene.meet_of(join, step.target)
+            if image is None:
+                raise CommandError(
+                    f"{self._line_name(join)} and "
+                    f"{self._line_name(step.target)} do not cross anywhere on "
+                    "the canvas, so the corresponding point has nowhere to be "
+                    "marked. Either they are parallel, in which case they "
+                    "meet at a point at infinity — (point "
+                    f"{self._line_name(step.target)} infinity) surfaces it — "
+                    "or they cross outside the frame."
+                )
+            drift = _distance_to_line(image, step.target)
+            if drift > self.MEET_DRIFT:
+                raise CommandError(
+                    f"The crossing of {self._line_name(join)} and "
+                    f"{self._line_name(step.target)} has been fused with a "
+                    f"neighbouring one, {drift:.1f}px away: the canvas treats "
+                    "crossings closer together than "
+                    f"{self.scene.snap_radius():g}px as the one point, which "
+                    "is what makes three concurrent lines meet once rather "
+                    "than three times. Here it would answer with a point "
+                    "that is not on "
+                    f"{self._line_name(step.target)} at all, so it answers "
+                    "with nothing instead. Move the figure a little, or "
+                    "carry a point further along the range."
+                )
+            point = image
+        return point
+
+    def _step_still_there(self, step: Perspectivity, named: str) -> None:
+        """Refuse a step whose centre or lines have left the canvas.
+
+        A name outlives what it was built from, so a projectivity can be held
+        after its axis is deleted. Saying which part went beats an error from
+        inside Qt.
+
+        Args:
+            step: The perspectivity about to be applied.
+            named: What to call the projectivity in the message.
+        """
+        for item, role in (
+            (step.centre, "a centre"),
+            (step.source, "a line it projects from"),
+            (step.target, "a line it projects onto"),
+        ):
+            if not _on_canvas(item):
+                raise CommandError(
+                    f"{named} can't be used: {role} is no longer on the "
+                    "canvas."
+                )
+
     # -- Enumerators -------------------------------------------------------
 
     #: Most sides one (join …) will draw before refusing. Joining n points
@@ -1286,6 +1583,13 @@ class CommandInterpreter:
 
     #: Most times (repeat …) will run a form.
     REPEAT_LIMIT = 100
+
+    #: How far off its line a constructed point may sit before a step is
+    #: refused, in scene pixels. A crossing taken from the figure is exact,
+    #: so anything measurable here means the canvas has fused this crossing
+    #: with a neighbouring one — see :meth:`_carry`. Half a pixel is far
+    #: below anything visible and far above floating-point noise.
+    MEET_DRIFT = 0.5
 
     def _form_points(self, args) -> list:
         """``(points)`` — every point on the canvas, as a list."""
@@ -2064,7 +2368,7 @@ class CommandInterpreter:
         if parse_fraction(name) is not None:
             raise CommandError(f"{name!r} is a number, not a name.")
         value = self._value(args[1])
-        if isinstance(value, Lambda):
+        if isinstance(value, (Lambda, Projectivity)):
             value.name = name
         elif isinstance(value, str):
             # A number is a value like any other now that (list …) and
@@ -2151,6 +2455,13 @@ class CommandInterpreter:
         if isinstance(callee, str) and callee.lower() in self._forms:
             # (map hide …) — any one-argument form can be mapped too.
             return self._forms[callee.lower()](list(args))
+        if isinstance(callee, Projectivity):
+            if len(args) != 1:
+                raise CommandError(
+                    f"{callee.name or named} takes one point — the point on "
+                    f"{self._line_name(callee.source())} to carry across."
+                )
+            return self._carry(callee, args[0])
         if not isinstance(callee, Lambda):
             raise CommandError(
                 f"{named} isn't a function, so it can't be called — it is "
@@ -2256,6 +2567,8 @@ class CommandInterpreter:
             return value
         if isinstance(value, Lambda):
             return value.described()
+        if isinstance(value, Projectivity):
+            return value.described(self._element_name)
         if isinstance(value, float):
             return _number_text(value)
         if isinstance(value, PointItem):
@@ -2274,6 +2587,8 @@ class CommandInterpreter:
             return self._line_name(item)
         if isinstance(item, Lambda):
             return item.name or item.described()
+        if isinstance(item, Projectivity):
+            return item.name or item.described(self._element_name)
         return str(item)
 
     def _point_name(self, point) -> str:
@@ -2398,6 +2713,32 @@ _STYLE_USAGE = (
     "   or: (style -reapply)     run it again now\n"
     "   or: (style -none)        stop taking a default look from it"
 )
+
+
+def _distance_to_line(point: PointItem, line: LineItem) -> float:
+    """How far a point sits from a line, in scene pixels.
+
+    Measured against the line's whole extent, not the drawn part: the
+    question is whether the point is *on* the line, which does not depend on
+    how much of it is shown.
+
+    Args:
+        point: The point to measure.
+        line: The line to measure to.
+
+    Returns:
+        The perpendicular distance, or 0.0 for a line too short to have a
+        direction — which has no distance to speak of.
+    """
+    extent = line.unbounded_line()
+    dx = extent.x2() - extent.x1()
+    dy = extent.y2() - extent.y1()
+    length = (dx * dx + dy * dy) ** 0.5
+    if length == 0:
+        return 0.0
+    here = point.center()
+    across = dx * (extent.y1() - here.y()) - (extent.x1() - here.x()) * dy
+    return abs(across) / length
 
 
 def _on_canvas(item) -> bool:

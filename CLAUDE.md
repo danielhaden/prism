@@ -551,6 +551,79 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `prism/settings.py` also holds the book path/page (see **Panels → Book**) and
   the window layout.
 
+## Projectivities, Coxeter's sense (`(perspectivity …)`, `(projectivity …)`)
+
+- **The word is overloaded in this app, and that is unresolved.** The canvas
+  menu's **Add Projectivity…** makes a *pencil* — lines through a point — which
+  is not what Coxeter means. The console forms use the book's meaning: a
+  correspondence between the points of one line and the points of another. The
+  guide says so in a warning box rather than hiding it. Renaming the menu item
+  to **Add Pencil…** would fix it and is a user-visible change, so it waits for
+  Daniel.
+- `(perspectivity <centre> <from> <to>)` is one perspectivity; `(projectivity
+  <persp> …)` is their product, and the line between two steps is the **axis**
+  (Coxeter's "intermediary line", §1.6 printed page 11; the axis theorem 4.31
+  at §4.3, printed page 37). A perspectivity *is* a projectivity, so one class
+  `Projectivity` holds a list of `Perspectivity` steps and a one-step chain is
+  not a special case.
+- **Which centre comes first is the thing people get wrong**, so it is checked
+  rather than documented. To carry `l` to `n` by way of `m` with centres `A` on
+  `l` and `C` on `n`, the *first* step is `(perspectivity C l m)`: each centre
+  lies on the line the **other** step touches. A centre on its own source or
+  target line is refused, because every join from a point on a line is that
+  line again and the whole range would collapse to one point. The refusal
+  explains the product rule, which is the only place a user meets it.
+- **A projectivity is a value, which is why there is so little code.**
+  `(define …)`, calling by name, and `(map …)` all came free: the only wiring
+  was adding `Projectivity` beside `Lambda` in `_eval` and `_apply`. Both forms
+  are in `NON_RECORDING` exactly as `lambda` is — they build nothing until
+  called — while `(define …)` and a call are recorded.
+- **Built from incidence, not coordinates.** A step draws the join
+  (`_join`, which reuses an existing line) and takes `scene.meet_of(join,
+  target)`. So the image is a real crossing and the whole correspondence holds
+  when the figure is dragged — and mapping over a range doesn't stack lines.
+  The price is that a step can fail where arithmetic would not, and those
+  failures are reported rather than approximated.
+- **`meet_of` was blind to a point already standing at the crossing**, and that
+  was a pre-existing bug, not just an obstacle here: `(point L1 L2)` answered
+  "they don't meet on the canvas — they cross off it" when the crossing was a
+  labelled point, which is simply false. The sweep leaves such a point alone
+  rather than stacking a marker on it. Fixed by also looking for a point that
+  is **both** recorded on the two lines *and* standing where they cross.
+  Either half alone is wrong: recorded relations alone admit a point that only
+  anchors a line's visible range, which is *projected* onto the line rather
+  than on it, and nearness alone admits a point that happens to sit at the
+  crossing with the figure saying nothing of the sort. The place comes from a
+  new `_crossing_place`, split out of `_intersection_of` — that one answers
+  None for precisely this case, deliberately, to stop the sweep stacking a
+  marker on a point already there, so it could not be the gate. Without all
+  of this `phi(A)` cannot return `C`, which is the one pair the two centres
+  are.
+- **Crossing markers are not an exact oracle.** `_gather_meeting_places`
+  coalesces places within `snap_radius` (12px) — that is what makes three
+  concurrent lines meet once rather than three times — and a coalesced marker
+  takes the *first* place found, with the extra lines appended to its anchor.
+  Where a construction's own crossings come that close, the image is pulled
+  onto its neighbour's place and is **no longer on the line it should be on**.
+  Measured over a range of 19 points: 2 images came back up to **10.8px wrong,
+  silently**. Now `MEET_DRIFT = 0.5` measures the image's distance from its
+  target line and refuses, naming the fusion and the distance. 5 of the 19 are
+  refused for a different and honest reason — the crossing lies outside the
+  ±2000 scene rect. Every answered point is exact.
+- The harness (`check_projectivity.py`, 55 checks) tests the **mathematics**,
+  not the mechanics: `phi(A)` is `C`, and the cross-joins of two corresponding
+  pairs meet on the axis (Coxeter 4.31) — computed from the returned points,
+  to machine precision, because a marker's own position carries the coalescing
+  error. It also asserts the standing property: over a range, **every answer
+  is exact or refused, never quietly wrong**. Two fault injections confirmed
+  it bites — removing the drift check fails "every answer is exact", and
+  blinding `meet_of` fails both `phi(A) is C` and `(point L1 L2)`.
+- Harness lesson worth keeping: **the sweep's crossing points take ids too**,
+  so `P1` is whichever point the canvas numbers first — in a figure with two
+  lines that is their crossing, not the point just added. A first version of
+  this harness built its axis through `l·n` by accident and the cross-axis
+  check read 6px off. Label points and refer to the labels.
+
 ## The File menu (scripts)
 
 - **File** is the first menu, and every command in it acts on the **open

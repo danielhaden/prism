@@ -2073,6 +2073,14 @@ class CanvasScene(QGraphicsScene):
         so this finds it. It may be hidden — that is a choice about drawing,
         not about whether the point is there.
 
+        It need not be a crossing marker. A point the figure already records
+        on both lines **is** where they meet, since two distinct lines have
+        only the one common point, and the sweep leaves such a point alone
+        rather than stacking a marker on top of it. That is the usual case
+        the moment a construction lands somewhere the figure has already
+        been: without this, the crossing of two lines through a labelled
+        point reads back as no crossing at all.
+
         Args:
             a: One line.
             b: The other.
@@ -2080,6 +2088,8 @@ class CanvasScene(QGraphicsScene):
         Returns:
             The meet point, or None when the two don't currently cross.
         """
+        if a is b:
+            return None  # a line meets itself everywhere, so at no one point
         for point in self._meets:
             if point.position_undefined():
                 continue
@@ -2092,6 +2102,24 @@ class CanvasScene(QGraphicsScene):
             anchor = point.anchor()
             if anchor.references_line(a) and anchor.references_line(b):
                 return point
+        # A point the figure records on both lines, crossing marker or not —
+        # and standing where they actually cross. Both halves are needed.
+        # Recorded relations alone would admit a point that only anchors a
+        # line's visible range, which is projected onto the line rather than
+        # on it; nearness alone would admit a point that happens to sit at
+        # the crossing without the figure saying anything of the sort.
+        # _crossing_place, not _intersection_of: that one answers None for
+        # exactly this case, to stop the sweep stacking a marker on a point
+        # already standing at the crossing. Here that point is the answer.
+        where = self._crossing_place(a, b)
+        if where is not None:
+            tolerance = self.snap_radius()
+            for point in self.ordered_points():
+                if QLineF(point.center(), where).length() > tolerance:
+                    continue
+                on = self.lines_through(point)
+                if any(ln is a for ln in on) and any(ln is b for ln in on):
+                    return point
         if not self._auto_intersect:
             # Nothing was swept up, because the canvas isn't sweeping. Asking
             # for this one is what brings it into being — and marks it as
@@ -2255,12 +2283,30 @@ class CanvasScene(QGraphicsScene):
                 return True
         return False
 
-    def _intersection_of(self, a: LineItem, b: LineItem) -> QPointF | None:
-        # Use the visible (drawn) segment so markers appear where lines cross
-        # — grown by a hair, so a segment bounded by two points keeps the
-        # crossings that bound it (LineItem.meeting_line).
+    def _crossing_place(self, a: LineItem, b: LineItem) -> QPointF | None:
+        """Where two lines cross, as geometry, before any question of markers.
+
+        The *drawn* segments, grown by a hair, so a crossing is where the
+        lines are shown to meet and a segment bounded by two points keeps the
+        crossings that bound it (:meth:`~prism.items.line_item.LineItem.meeting_line`).
+        :meth:`_intersection_of` asks the further question of whether a marker
+        belongs here; this asks only for the place.
+
+        Args:
+            a: One line.
+            b: The other.
+
+        Returns:
+            The crossing, or None when the drawn parts don't meet.
+        """
         kind, point = a.meeting_line(b).intersects(b.meeting_line(a))
         if kind != QLineF.IntersectionType.BoundedIntersection:
+            return None
+        return point
+
+    def _intersection_of(self, a: LineItem, b: LineItem) -> QPointF | None:
+        point = self._crossing_place(a, b)
+        if point is None:
             return None
         # One point per place: if something is already there, that point *is*
         # the meet, and a second one stacked on it would be the same point
