@@ -132,3 +132,40 @@ three found by grepping for this shape.
 Found while answering a question about how to put a point on a line, not from
 the panel: the stray points showed up in a `(points-on …)` list that had two
 points stacked at the same place.
+
+## PB-5 · `(book …)` opens the other book where you left it, not where you asked
+
+- **Status**: open
+- **Logged**: 2026-11-29, from Claude Code
+- **Seen on**: 010c9a8
+
+`(book coxeter 34)` turns to Coxeter, but lands on the page Coxeter was last
+read at rather than on page 34. Only when the reader is **already** on the
+book named does the page take effect — which is why it has gone unnoticed:
+the command is usually given for the book already open.
+
+Measured headless on 010c9a8, the shelf's two books, the reader on Whicher
+(PDF page 107), Coxeter remembered at PDF page 45:
+
+| state | `(book coxeter 34)` reports | reader ends on |
+| --- | --- | --- |
+| Coxeter remembered at 45 | printed 34 (PDF 45) | PDF 107 |
+| Coxeter remembered at 107 | printed 96 (PDF 107) | PDF 107 |
+
+The second row is the telling one: the *message* followed the remembered page
+too, so the reported destination is read back after the jump rather than being
+the page asked for. The reader does not drift there late — it is still on the
+wrong page six seconds later.
+
+Suspected cause, not yet confirmed: `BookPanel.go_to_page`
+(`prism/book_panel.py:334`) returns silently unless the document is
+`Status.Ready`, and switching books reloads it; the reload's own restore of the
+remembered page (`_release_page`, on a 0ms timer, `prism/book_panel.py:437`)
+then runs **after** the jump and puts the reader back. That is the same
+machinery PB-1 added, so the fix wants to keep PB-1 fixed: a jump asked for
+during a load should be remembered and applied instead of the stored page,
+rather than racing it.
+
+Found while re-running the book harness after an unrelated change, with the
+reader left on Whicher; the same harness passed earlier in the week with the
+reader on Coxeter.
