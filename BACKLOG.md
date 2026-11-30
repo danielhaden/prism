@@ -169,3 +169,31 @@ rather than racing it.
 Found while re-running the book harness after an unrelated change, with the
 reader left on Whicher; the same harness passed earlier in the week with the
 reader on Coxeter.
+
+## PB-6 · A script's commands were cut at the ends of lines
+
+- **Status**: fixed
+- **Fixed**: 403acda
+- **Logged**: 2026-11-30, from Claude Code, at Daniel's report
+- **Seen on**: 55d2686
+
+A form written across two lines did not run. The Scripts panel's **Run** read
+the script with `splitlines()` and gave each line to the console as a command,
+so
+
+```
+(define phi (projectivity (perspectivity C L1 L3)
+                          (perspectivity A L3 L2)))
+```
+
+reported `Syntax error: missing ')'` on the first line, `Syntax error:
+unexpected ')'` on the second, and then `Unknown command: 'phi'` at the first
+use — the symptom reported, a `(define …)` that would not take.
+
+The same form on one line always worked, and the console's own input is one
+line, so only scripts were affected. The guide prints the two-line form, which
+is where the report came from.
+
+Fixed by cutting the script into forms rather than lines
+(`prism/sexpr.py`'s `split_commands`): a line is still a command, and one left
+open at the end of a line takes in the lines that finish it.
