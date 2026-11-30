@@ -10,6 +10,10 @@ drawn with a band behind it. A form is nested, often several deep, and the
 question a reader keeps asking is which bracket closes which — a question
 the shape of the text cannot answer on its own. Colour answers it at a
 glance; the band answers it exactly.
+
+Which characters count is :func:`prism.sexpr.scan_parens`' business, not
+this module's: the editor must pair exactly the brackets the reader pairs,
+so it reads them with the reader's own scanner rather than one of its own.
 """
 
 from PySide6.QtCore import QRect, QSize, Qt
@@ -25,68 +29,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
 
-#: Reported in place of a depth for a ``)`` that closes nothing. Not a depth
-#: of -1: there is no such depth, which is the point.
-STRAY = -1
-
-
-def scan_parens(
-    text: str, depth: int = 0, in_string: bool = False
-) -> tuple[list, int, bool]:
-    """Walk text, reporting every parenthesis and the depth it sits at.
-
-    The reader's own rules, kept deliberately in step with
-    :func:`prism.sexpr.tokenize`: a ``;`` begins a remark that runs to the
-    end of the line, and a ``;`` or a parenthesis inside "quoted text" is
-    ordinary text. A parenthesis the reader would not see is not reported
-    here either, so nothing is coloured that does not nest.
-
-    Args:
-        text: What to walk. One line of a script, or the whole of one.
-        depth: The depth the text starts at, for a line that continues a
-            form begun on an earlier one.
-        in_string: Whether a quote is still open from an earlier line.
-            Quoted text may span lines — the reader looks for the closing
-            quote without caring where it is — so this has to be carried.
-
-    Returns:
-        An ``(events, depth, in_string)`` tuple. Each event is
-            ``(index, char, depth)``: the index into *text*, the character,
-            and the depth of the **form** it belongs to, so an opener and
-            the closer that answers it carry the same number; a ``)`` that
-            closes nothing carries :data:`STRAY`. The other two are the
-            state the text leaves behind, to be passed to the next line.
-    """
-    events = []
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if in_string:
-            if char == '"':
-                in_string = False
-            index += 1
-        elif char == '"':
-            in_string = True
-            index += 1
-        elif char == ";":
-            newline = text.find("\n", index)
-            if newline == -1:
-                break  # the remark runs to the end of what we were given
-            index = newline + 1
-        elif char == "(":
-            events.append((index, char, depth))
-            depth += 1
-            index += 1
-        elif char == ")":
-            if depth == 0:
-                events.append((index, char, STRAY))
-            else:
-                depth -= 1
-                events.append((index, char, depth))
-            index += 1
-        else:
-            index += 1
-    return events, depth, in_string
+from prism.sexpr import STRAY, scan_parens
 
 
 def paren_at(events: list, position: int) -> int | None:

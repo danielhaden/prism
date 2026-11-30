@@ -1160,13 +1160,14 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   **Parentheses are coloured by depth** (`RainbowParens`, a
   `QSyntaxHighlighter` on the editor's document), and the pair at the cursor
   gets a band behind it (`mark_matching_paren`, through `setExtraSelections`).
-  The scanner, `scan_parens`, keeps the reader's own rules — `;` to the end of
-  the line, `"quoted text"` taken whole, a `;` inside a quote ordinary text —
-  deliberately **in step with `sexpr.tokenize`**: a paren the reader would not
-  see must not be coloured or counted, or the editor would be pairing
-  brackets the interpreter never pairs. One scanner serves both the
-  highlighter (a block at a time, state carried) and the band (the whole
-  document), so the two cannot disagree.
+  The scanner, **`sexpr.scan_parens`** (written here, moved to the reader
+  when the console turned out to need it too — see below), keeps the reader's
+  own rules: `;` to the end of the line, `"quoted text"` taken whole, a `;`
+  inside a quote ordinary text. A paren the reader would not see must not be
+  coloured or counted, or the editor would be pairing brackets the
+  interpreter never pairs. One scanner serves the highlighter (a block at a
+  time, state carried), the band (the whole document) and the script runner,
+  so none of them can disagree.
   Depth and "a quote is still open" are carried between lines in the **block
   state**, packed into Qt's one int as `(depth << 1) | in_string`
   (`_packed`/`_unpacked`). That packing is also what makes the colours keep
@@ -1187,7 +1188,24 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   are connected (typing covers most of it, but not a script arriving whole,
   and a stale band is worse than none); `_banded_for` holds the document
   revision and the cursor position, so the second signal of a keystroke
-  returns without rescanning. **Run** executes the
+  returns without rescanning.
+  **A script is cut into commands by `sexpr.split_commands`, not by lines.**
+  It used to be `for raw in text.splitlines(): run_command(raw)`, so a form
+  written across lines ran as two broken halves: `(define phi (projectivity …`
+  gave "missing ')'", the line finishing it gave "unexpected ')'", and the
+  call after it said the name was unknown — reported by Daniel on 2026-11-30,
+  against the two-line form the guide itself prints. A line is still a
+  command; a form left open at the end of one takes in the lines that finish
+  it, and a blank line or a whole-line remark is skipped between commands but
+  kept inside an unfinished form. A form still open at the end of the script
+  is handed to the reader as it stands, because the reader's complaint names
+  what is wrong and silence would not.
+  The scanner this needs, **`sexpr.scan_parens`, lives with the reader**: it
+  was written for the editor's bracket colours, and when the console turned
+  out to need the same knowledge it moved rather than being copied — the
+  editor must pair exactly the brackets the reader pairs, and two
+  implementations of that could only ever drift apart.
+  **Run** executes the
   *editor's* text, not the file, so an edit can be tried before it's kept;
   Save / Revert alongside (Refresh went with the list). Unsaved edits mark the
   script *modified* and prompt (Save / Discard / Cancel) before New, Open, and

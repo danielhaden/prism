@@ -1222,6 +1222,18 @@ counted, so it cannot be mistaken for the opener of a form.
 | **Save** | Write the editor back to the file |
 | **Revert** | Throw away your edits and re-read the file |
 
+A command may be **written across several lines**. A line is a command, as it
+always was, except that a form still open at the end of a line is finished by
+the lines after it — which is how a nested form is written:
+
+```
+(define phi (projectivity (perspectivity C l m)
+                          (perspectivity A m n)))
+```
+
+Blank lines and whole-line remarks between commands are skipped; inside an
+unfinished form they are part of it.
+
 **Run uses the editor, not the file**, so you can try a change before keeping
 it. Edit, run, look at the canvas, adjust — then **Save** when it does what you
 want, or **Revert** when it doesn't.
