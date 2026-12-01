@@ -438,7 +438,8 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(move-snapped-point <point> <fraction>)`,
   `(segment <line> <point> <point>)`, `(segment <line> -full)`,
   `(segment <segment>)`, `(segment-on <line> <point> <point>)`,
-  `(add-range <segment> <count>)`, `(pairs <function> <list>)`,
+  `(add-range <segment> <count>)`,
+  `(points-between <line> <point> <point>)`, `(pairs <function> <list>)`,
   `(draw-triangle <p> <p> <p>)`, `(ls [-points|-lines])`, `(range <from>
   <to> <step>)`, `(help)`.
 - **Numbers are values**, not only element names: `(list …)` gathers them,
@@ -517,6 +518,25 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `add_points_along` cannot come back short). Both were caught by the
   harness, not by reading. Two *distinct* points in the same place is the
   real case, and it is refused where it matters, in `(add-range …)`.
+- **`(points-between …)` reads a range off a segment; `(add-range …)`
+  writes one.** The same argument shapes, the same order (from the end named
+  first), and the same rule about the ends — they are not in the list, which
+  is what *between* says. It is a **question about the figure**, not a replay
+  of the command that placed them: a crossing that arrived between the ends is
+  in the list, and a point that has gone is not. Incidence is the same test
+  `(points-on …)` applies, now factored out as `_lies_on()` so the three forms
+  cannot drift; strictly-between is a `low < f < high` on the fraction along
+  the line, which excludes the ends *and* anything stacked on one, so no
+  explicit `is` check on the ends is wanted (one was not written, rather than
+  written and deleted). The sort is stable, so two points in the same place
+  keep canvas order.
+- **`_segment_named_by(args, usage)` is how a segment is read off arguments**,
+  shared by `(segment-on …)` and `(points-between …)`: one argument is a
+  segment already (or a line drawn as one), two or more are a line and the two
+  points that bound the part, and each form passes its own usage line. It made
+  `(segment-on s)` give back `s`, which matches `(segment s)` accepting one
+  whole and is the reason the helper is worth having over two copies of four
+  lines.
 - **`_as_count()` now takes `noun` and `limit`**, so the pencil and the range
   share it; `ADD_RANGE_LIMIT` is 200, as `(range …)`'s is.
 - **`_angle_or_none()` must not evaluate its argument.** `(add-line …)`

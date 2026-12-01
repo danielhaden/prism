@@ -801,6 +801,63 @@ L1 is drawn whole, so no one part of it is the segment. Name the two ends —
 (segment L1 <point> <point>).
 ```
 
+### `(points-between <line> <point> <point>)`
+
+The points of a line between two of its points — the range on that segment,
+read off it.
+
+```
+(points-between L1 A B)               # the line and the two ends
+(points-between s)                    # a segment already named
+(points-between (segment-on L1 A B))  # or named in passing
+```
+
+It is the companion to [`(add-range …)`](#add-range-segment-count): what that
+puts along a segment, this gives back, in the same order.
+
+```
+> (define s (segment-on L1 P1 P2))
+s = (segment-on L1 P1 P2)
+> (add-range s 4)
+(P3 P4 P5 P6)
+> (points-between s)
+(P3 P4 P5 P6)
+```
+
+But it is a question about the figure, not a memory of that command: anything
+else that arrived between the ends is in the list too — a crossing, a point you
+placed, a point you dragged there — and a point that has left is not.
+
+The **ends are not in it**, which is what *between* says, and is the rule
+`(add-range …)` places by. For every point on the line, ends included, ask
+[`(points-on L1)`](#enumerators-building-without-naming-every-step).
+
+They come back in order from the end named first, so naming the ends the other
+way round gives them back the other way round — the same as `(add-range …)`, so
+the two orders agree:
+
+```
+(points-between L1 A B)      # (P3 P4 P5 P6)
+(points-between L1 B A)      # (P6 P5 P4 P3)
+```
+
+A point has to lie on the line in the figure's sense — the same test
+`(points-on …)` applies, and the same
+[warning](#enumerators-building-without-naming-every-step) goes with it: a point
+that merely sits on the line with no relation recorded is not on it. And it has
+to be **strictly between** the ends: a point beyond one of them is on the line
+and not between them, so what you get is the segment's own range and nothing
+else.
+
+Being a list, it feeds whatever takes one — which is the use of it, since the
+range is usually what you want to carry across:
+
+```
+(pairs phi (points-between s))     # the correspondence on just this part
+(format (points-between s) 4 crimson)
+(map hide (points-between s))
+```
+
 ### `(rm <element>)`
 
 Remove a point or a line from the canvas.
@@ -1105,6 +1162,7 @@ let you talk about the canvas instead.
 | `(lines-through <point>)` | the lines that point lies on |
 | `(points-on <line> [<points>])` | of those, the ones on the line |
 | `(points-off <line> [<points>])` | of those, the ones that aren't |
+| [`(points-between <line> <p> <p>)`](#points-between-line-point-point) | those between two of its points |
 | `(join <points>)` | a line between every pair of them |
 | `(diff <list> <list>)` | what is in the first but not the second |
 | `(intersect <list> <list>)` | what is in both |
@@ -1190,6 +1248,11 @@ none they take the whole canvas:
 (points-on L1)               # every point on the horizon
 (join (points-off L1 (points)))
 ```
+
+[`(points-between …)`](#points-between-line-point-point) asks the same question
+of a *part* of the line: the points on it, cut down to those between two of
+them. It takes a segment rather than a list, since which part is being asked
+about is exactly what two points say.
 
 !!! warning "They report relations, not geometry"
     A line counts as through a point when the figure **says** so: the point is

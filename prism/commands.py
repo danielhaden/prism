@@ -353,6 +353,7 @@ class CommandInterpreter:
             "lines-through": self._form_lines_through,
             "points-on": self._form_points_on,
             "points-off": self._form_points_off,
+            "points-between": self._form_points_between,
             "join": self._form_join,
             "diff": self._form_diff,
             "intersect": self._form_intersect,
@@ -373,7 +374,8 @@ class CommandInterpreter:
     #: Forms that only inspect; they aren't worth recording into a script.
     NON_RECORDING = {
         "ls", "help", "points", "lines", "meets", "lines-through", "points-on",
-        "points-off", "diff", "without", "intersect", "take", "last", "lambda",
+        "points-off", "points-between", "diff", "without", "intersect",
+        "take", "last", "lambda",
         "range", "find", "book", "perspectivity", "projectivity",
         "segment-on",
     }
@@ -965,6 +967,8 @@ class CommandInterpreter:
             "  (lines-through <point>)     the lines it lies on\n"
             "  (points-on <line> [<pts>])  those that lie on it\n"
             "  (points-off <line> [<pts>]) those that do not\n"
+            "  (points-between <line>      those between two of its points —\n"
+            "   <p> <p>)                   the range on that segment, read off\n"
             "  (join <points>)             a line between every pair\n"
             "  (diff <list> <list>)        what is in the first but not the\n"
             "                              second\n"
@@ -1862,12 +1866,86 @@ class CommandInterpreter:
             if len(args) > 1
             else list(self._points())
         )
-        through = self.scene.lines_through
         return [
             point
             for point in candidates
-            if any(other is line for other in through(point)) == on
+            if self._lies_on(point, line) == on
         ]
+
+    def _lies_on(self, point: PointItem, line: LineItem) -> bool:
+        """Whether the figure records this point as lying on this line.
+
+        The one test behind ``(points-on …)``, ``(points-off …)`` and
+        ``(points-between …)``, so a point counts as on a line in the same
+        sense wherever the question is asked. It is a question about the
+        figure's relations, not about where things happen to sit — see
+        :meth:`~prism.canvas.scene.CanvasScene.lines_through`.
+
+        Args:
+            point: The point.
+            line: The line.
+
+        Returns:
+            Whether the point lies on it.
+        """
+        return any(other is line for other in self.scene.lines_through(point))
+
+    def _form_points_between(self, args) -> list:
+        """``(points-between L1 P1 P2)`` — the points of L1 between those two.
+
+        The range on a segment, read off it. What
+        :meth:`_form_add_range` puts there comes back from here, in the same
+        order, and a segment already named is asked the same question the
+        short way::
+
+            (define s (segment-on L1 P1 P2))
+            (add-range s 10)        places ten
+            (points-between s)      gives those ten back
+
+        The ends are **not** in the list, which is what *between* says, and
+        is the rule ``(add-range …)`` places by. For every point on the line,
+        ends included, that is ``(points-on L1)``.
+
+        A point has to lie on the line in the figure's sense — the test
+        :meth:`_form_points_on` applies, by way of :meth:`_lies_on` — and to
+        be strictly between the ends along it. One beyond an end is on the
+        line and not between them, so what comes back is the segment's own
+        range and nothing else.
+
+        Args:
+            args: A segment, or a line and two of its points.
+
+        Returns:
+            The points, in order from the end named first, so they compose:
+                ``(join (points-between s))``, ``(pairs phi (points-between
+                s))``.
+        """
+        segment = self._segment_named_by(args, _POINTS_BETWEEN_USAGE)
+        line = segment.line
+        at = [
+            self.scene.fraction_along_line(line, end.center())
+            for end in segment.ends()
+        ]
+        if any(fraction is None for fraction in at):
+            raise CommandError(
+                f"{self._line_name(line)} doesn't cross the canvas, so there "
+                "is no span along it to measure places in."
+            )
+        start, stop = at
+        low, high = min(start, stop), max(start, stop)
+        # The ends need no excluding by name: their own fractions are the
+        # bounds, and anything stacked on one shares them, so a strict
+        # comparison leaves out the ends and their doubles alike.
+        found = [
+            (self.scene.fraction_along_line(line, point.center()), point)
+            for point in self._points()
+            if self._lies_on(point, line)
+        ]
+        found = [pair for pair in found if low < pair[0] < high]
+        # Stable, so two points in the same place stay in the order the
+        # canvas made them; from the end named first, as (add-range …) steps.
+        found.sort(key=lambda pair: pair[0], reverse=start > stop)
+        return [point for _, point in found]
 
     def _form_join(self, args) -> list:
         """``(join <points>)`` — a line between every pair of them.
@@ -2579,19 +2657,14 @@ class CommandInterpreter:
         point merely near it bounds nothing, and the fraction measured to it
         would be measured to its shadow on the line instead.
 
+        A segment handed over whole — ``(segment-on s)`` — is that segment,
+        as ``(segment s)`` is that cut: the forms taking a segment all read
+        their arguments the same way, by :meth:`_segment_named_by`.
+
         Returns:
             The segment.
         """
-        if not args:
-            raise CommandError(_SEGMENT_ON_USAGE)
-        line = self._as_line(args[0])
-        points = self._flatten(args[1:], PointItem, "point")
-        if len(points) != 2:
-            raise CommandError(
-                f"A segment runs between two points, and that gave "
-                f"{_count(len(points), 'point')}.\n" + _SEGMENT_ON_USAGE
-            )
-        return self._segment_of(line, points[0], points[1])
+        return self._segment_named_by(args, _SEGMENT_ON_USAGE)
 
     def _segment_of(self, line, start, end) -> "Segment":
         """A segment of a line, with both ends checked to be on it.
@@ -2621,6 +2694,35 @@ class CommandInterpreter:
                     "there, and a crossing is already on both its lines."
                 )
         return Segment(line, start, end)
+
+    def _segment_named_by(self, args, usage: str) -> "Segment":
+        """The segment an argument list names.
+
+        One argument is a segment already — or a line drawn as one, which is
+        the same thing said by the canvas. Two or more name a line and the
+        two points that bound the part. Shared, so that every form taking a
+        segment takes it in both of those ways, each with its own usage line
+        when the arguments will not read.
+
+        Args:
+            args: The arguments, unevaluated.
+            usage: What to say when they cannot be read.
+
+        Returns:
+            The segment.
+        """
+        if not args:
+            raise CommandError(usage)
+        if len(args) == 1:
+            return self._as_segment(args[0])
+        line = self._as_line(args[0])
+        points = self._flatten(args[1:], PointItem, "point")
+        if len(points) != 2:
+            raise CommandError(
+                f"A segment runs between two points, and that gave "
+                f"{_count(len(points), 'point')}.\n" + usage
+            )
+        return self._segment_of(line, points[0], points[1])
 
     #: Most points one (add-range …) will place. Past this a range is a
     #: stripe rather than points you could name one of.
@@ -3184,6 +3286,15 @@ _SEGMENT_ON_USAGE = (
     "                                            as a value\n"
     "  e.g. (define s (segment-on L1 P1 P2)), then (add-range s 10)\n"
     "  To draw only that part, (segment <line> <point> <point>)."
+)
+
+#: Shown whenever (points-between ...) can't read its arguments.
+_POINTS_BETWEEN_USAGE = (
+    "Usage: (points-between <line> <point> <point>)  the points of the\n"
+    "                                                line between those two\n"
+    "   or: (points-between <segment>)               a segment already named\n"
+    "  e.g. (points-between L1 P1 P2) - the range on it, read off\n"
+    "  For every point on the line, ends included, (points-on <line>)."
 )
 
 #: Shown whenever (add-range ...) can't read its arguments.

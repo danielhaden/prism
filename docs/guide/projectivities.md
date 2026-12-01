@@ -143,12 +143,19 @@ r = (P2 P3 P4 P5 P6)
 ```
 
 A range to carry across is quick to lay down with
-[`(add-range …)`](console.md#add-range-segment-count), and the two go together:
+[`(add-range …)`](console.md#add-range-segment-count), and quick to pick back up
+with [`(points-between …)`](console.md#points-between-line-point-point), so the
+three go together:
 
 ```
-(add-range (segment-on l A B) 10)
-(pairs phi (points-on l))
+(define s (segment-on l A B))
+(add-range s 10)             lay the range down
+(pairs phi (points-between s))    and carry just that part across
 ```
+
+`(points-on l)` would take the whole line, crossings and all; asking the
+segment instead is how you carry across the part of the line you drew the
+range on.
 
 Each pair opens into its two points wherever points are wanted, so the
 correspondence can be drawn as well as read:
