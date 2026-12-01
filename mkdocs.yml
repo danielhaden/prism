@@ -67,6 +67,7 @@ nav:
       - Projective Basics: concepts/projective-basics.md
   - Developer Reference:
       - Overview: reference/index.md
+      - Model: reference/model.md
       - Items: reference/items.md
       - Anchors: reference/anchors.md
       - Dependencies: reference/dependencies.md

@@ -115,6 +115,8 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
 - **`CanvasScene`** coordinates everything: snapping, endpoint bindings, pivots
   (pencils), point↔line anchors, automatic intersections, undo/redo, naming,
   grouping, labeling.
+- **Model** (`prism/model/`): the figure as pure geometry, no Qt — redundant
+  beside the scene for now. See **The model layer** below.
 - **Items** (`prism/items/`): `PointItem` (+ `Labelable` mixin), `LineItem`,
   `GroupItem`, `LabelItem`. There is **one** point type.
 
@@ -416,6 +418,82 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   of line indices, and `_restore_crossing_labels` re-applies them after the
   recompute. Without that, labelling a crossing didn't survive undo/redo. `CanvasScene.commit_undo()` is
   called from actions/drags/dialogs; it no-ops when state is unchanged.
+
+## The model layer (`prism/model/`)
+
+A representation of the figure that knows nothing about drawing it, built
+**redundantly beside the scene** and promoted a piece at a time. Phase 0 only:
+`prism/model/geometry.py` exists, and **nothing in the app imports it yet**.
+
+- **The rule deciding what belongs there: if zooming changes it, it is not
+  model.** Positions, relations, defined-ness, identity and *geometric*
+  tolerances are the figure's; visible range, colour, selection, `HIT_PX`,
+  `SNAP_PX` are the canvas'. `fuse-crossings` was this rule being broken — a
+  distance measured on screen deciding the identity of a point.
+- **Nothing under `prism.model` imports Qt.** That is the enforcement, not a
+  preference: it keeps the geometry testable in milliseconds and makes the
+  split impossible to violate quietly.
+- **Homogeneous coordinates.** A point is `(x, y, w)`, a line is `(a, b, c)`,
+  and join and meet are the same cross product — `join` and `meet` are
+  literally one function read two ways. An ideal point is `w == 0`, arriving
+  from the meet of two parallels like any other point, so `InfinityAnchor`,
+  its frozen direction and `settle_ideal_points()` have no counterpart.
+- **`Point` and `Line` refuse `==` and refuse to be hashed.** `(1,2,1)` and
+  `(2,4,2)` are one point written twice, so the free equality is wrong in the
+  direction that never raises — it would answer `False` inside `if p in seen`
+  and nobody would see it. Ask `same_point`/`same_line` with a tolerance, or
+  compare the nodes that own the coordinates. **Identity lives on the node,
+  never on the triple**; a frozen slotted dataclass, measured against
+  `NamedTuple` (which hands over the broken `__eq__`), `dict` (2× slower, 2×
+  the memory) and numpy (`np.cross` on 3-vectors is **106× slower** than a
+  tuple cross product — and the project has no numpy dependency).
+- **Derived triples are rescaled so the largest component is 1.** Not a
+  nicety: iterating a two-perspectivity projectivity grows coordinates ~5e4 a
+  step and hits `inf` by step 60. Rescaled, a 40-step chain tracks exact
+  `Fraction` arithmetic to 3e-14.
+- **Which tolerances may be constants, and which may not.** An angle is
+  scale-free, so `PARALLEL_EPS = 1e-6` ports unchanged from `LineItem`. A
+  distance in coordinate units is comparable with other such distances, so
+  `CONCURRENT_EPS = 1e-6` ports unchanged from `CanvasScene`. But the obvious
+  single test for *same line* — the sine between whole coefficient triples —
+  mixes direction with offset, and the offset carries the figure's units:
+  **measured, it swings six orders of magnitude when one unchanged
+  configuration is translated from the origin to a megapixel out.** So
+  `same_line` runs two tests, angle as an angle and offset as a distance.
+  Classify a tolerance before moving it.
+- **Degeneracy needs no tolerance.** Proportional float triples cancel to
+  exactly `(0,0,0)` by every route one node can be named twice, so `join` and
+  `meet` raise `Degenerate` on an exact zero and leave *nearly* the same line
+  to the caller — the only layer that knows the figure's scale.
+- **A distance is only between ordinary things.** An ideal point has no place,
+  so `distance`/`separation` answer `inf` there *even when the point lies on
+  the line*; `on_line` owns that case and compares directions by angle.
+  Rescaling is why: it leaves a line's own direction only *nearly*
+  proportional, so an exact residual test silently reported `inf` for a
+  point that was on the line. That was a real bug, caught by the properties.
+- **`concurrence`/`collinearity` meet the best-conditioned pair**, not the
+  first two, so three lines two of which nearly coincide still answer from
+  geometry rather than rounding noise — and two parallels among three give a
+  genuine finite miss instead of an infinity.
+- **Numeric incidence is not `lines_through`.** The canvas reports *recorded
+  relations*: a line that merely passes through a point is not through it.
+  `on_line` must never be used to answer `(points-on …)`, or every figure
+  built on it changes meaning.
+
+### Tests (`tests/`)
+
+New with the model layer, and a departure from the scratchpad harnesses: the
+model needs no Qt, so its tests are cheap, tracked and run in 0.15s with the
+standard library alone.
+
+```
+./.venv/bin/python -m unittest discover -s tests -v
+```
+
+46 checks, **fault-injected 9 ways and all 9 caught**. They are properties
+over thousands of random figures, not examples, plus theorems checked to the
+bit: Desargues, Pappus, a perspectivity's joins through its centre, Coxeter
+4.31, and incidence preserved under random projective transforms.
 
 ## The console (S-expression CLI)
 
