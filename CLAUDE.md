@@ -440,6 +440,7 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(segment <segment>)`, `(segment-on <line> <point> <point>)`,
   `(add-range <segment> <count>)`,
   `(points-between <line> <point> <point>)`, `(pairs <function> <list>)`,
+  `(canvas fuse-crossings true|false)`,
   `(draw-triangle <p> <p> <p>)`, `(ls [-points|-lines])`, `(range <from>
   <to> <step>)`, `(help)`.
 - **Numbers are values**, not only element names: `(list …)` gathers them,
@@ -788,6 +789,39 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   Off, it skips creation and nothing else: markers already there are still
   claimed, updated and followed as their lines move, so what you asked for
   stays live.
+- **`fuse-crossings`** (`scene._fuse_crossings`, persisted) decides what
+  counts as **one place**. On, two crossings within `snap_radius()` are the
+  one point, which is what makes three lines dragged to concur meet once; off,
+  only `CONCURRENT_EPS` (1e-6 px) apart does. `crossing_tolerance()` is the
+  one accessor, used by `_gather_meeting_places` (grouping crossings with each
+  other) and by `_intersection_of` (a crossing landing on a point that was
+  *placed*). Both are the same question — is this the same place — and both
+  were asking it with the snap distance.
+- **The snap distance was the wrong unit for it.** `snap_radius()` is
+  `SNAP_PX / view scale`, so it is a distance **on screen**: zoom out and
+  crossings that were distinct fuse, which made how many points a figure has
+  depend on the zoom. That is a UI affordance being used as the geometric
+  identity of a point.
+- **The epsilon is set by measurement, not by taste.** Concurrence computes to
+  ~1e-12 px, measured across cevians through a shared point, the diagonal
+  triangle of a complete quadrangle, and a pencil of twelve — and a theorem's
+  concurrence is as exact as a construction's, since both come out of the same
+  doubles. The nearest genuinely distinct crossings in those same figures were
+  25px apart. 1e-6 sits a million-fold clear of both.
+- **Fusing made `(map phi r)` silently wrong**, which is what prompted the
+  switch. The images of an evenly spaced range bunch towards a limit — the
+  content of the subject — so sixteen points came back with four images
+  between them. The `MEET_DRIFT` refusal in `_carry` catches only the part of
+  that where the fused point also leaves the target line; below half a pixel
+  it just answers wrongly. The refusal now names the switch.
+- **It is a switch, not a new default.** Fusing stays on: a figure built by
+  dragging wants three lines that *look* concurrent to meet once, and
+  tightening it for everyone would take that away. Daniel chose the switch
+  over tightening it globally and over tracking which lines a command built.
+- **`(canvas auto-intersect false)` is its companion** for this kind of work.
+  Each step of a chain draws a join and every join crosses every line, so a
+  range of twelve carried across leaves 190 points with auto-intersect on and
+  40 with it off — the same twelve images either way.
 - **`_meet_is_spoken_for()`** is the keep-rule, pulled out of `_apply_meets`
   and now used by both it and the sweep: depended on, bounds a segment,
   labelled, hidden, **or asked for by name**. Switching auto-intersect off

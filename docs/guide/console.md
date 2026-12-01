@@ -331,6 +331,57 @@ sweep leaves it alone.
     either way — with `auto-intersect` off it marks it at the same moment,
     which is the only difference.
 
+#### `fuse-crossings`
+
+Whether crossings **near each other** count as the one point. True by default,
+which is what makes three lines dragged until they look concurrent meet once
+rather than three times.
+
+The distance is the snap distance — a distance **on screen**. So it is a
+distance on the canvas that changes with the zoom, and with it how many points
+the figure has: zoom out far enough and crossings that were distinct become
+one.
+
+```
+(canvas fuse-crossings false)
+```
+
+Set it false and lines meet at one point only where they **actually** concur.
+Crossings that merely come close stay apart.
+
+Concurrence survives this, whether it is built or proved. Measured across
+cevians through a shared point, the diagonal triangle of a complete
+quadrangle, and a pencil of twelve, the three crossings of a concurrent triple
+agree to about 10<sup>-12</sup> of a pixel — a theorem's concurrence comes out
+of the same arithmetic as a construction's. The tolerance left is a millionth
+of a pixel: a million times that error, and far below anything you could see.
+
+Two things change, and both are the same fault seen from different sides:
+
+```
+(add point 0.504167 0.504167)      # a stray point, 7px off
+(add horizon 1/2)
+(add vertical 1/2)
+(point L1 L2)
+```
+
+Fused, that reports **`L1 and L2 don't meet on the canvas`** — the stray point
+stood in for the crossing and swallowed it. Unfused, the crossing is its own
+point, which it is.
+
+!!! tip "Carrying a range across"
+    This is what a projectivity needs. The images of an evenly spaced range
+    bunch up towards a limit — which is the whole content of the subject, and
+    is precisely what fusing destroys: sixteen points of a range can come back
+    with four images between them, all silently wrong, since a projectivity is
+    one-to-one. Turn it off before
+    [`(map phi r)`](projectivities.md#carrying-a-whole-range-across).
+
+    `(canvas auto-intersect false)` goes well with it. Each step of the chain
+    draws a join and every join crosses every line, so carrying a range of
+    twelve across leaves a figure of 190 points — 40 with auto-intersect off,
+    and the twelve images are the same either way.
+
 ### `(style "<script>")`
 
 Take the canvas's **default look** from a script of `(format …)` commands.

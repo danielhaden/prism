@@ -164,6 +164,18 @@ correspondence can be drawn as well as read:
 (map join (pairs p r))
 ```
 
+!!! warning "Turn off `fuse-crossings` first"
+    The images of an evenly spaced range **bunch up** towards a limit — that
+    is the content of the subject. By default the canvas treats crossings
+    within the snap distance as one point, which destroys exactly that: a
+    range of sixteen can come back with four images between them, which is
+    silently wrong, since a projectivity is one-to-one. Sometimes it is caught
+    and refused instead, saying the crossing "has been fused with a
+    neighbouring one". Either way the cure is
+    [`(canvas fuse-crossings false)`](console.md#fuse-crossings), and
+    `(canvas auto-intersect false)` keeps the figure readable while you are
+    at it.
+
 For a **perspectivity** every one of those joins passes through the centre —
 they are the pencil the correspondence is made of, so drawing them is as
 direct a check on the figure as there is. For a two-step projectivity they do

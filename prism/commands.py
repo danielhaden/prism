@@ -918,6 +918,7 @@ class CommandInterpreter:
             "  (canvas <property> <value>) a property of the canvas itself;\n"
             "                              (canvas) lists them. So far:\n"
             "                              auto-intersect true/false\n"
+            "                              fuse-crossings true/false\n"
             "  (style \"<script>\")         take the canvas's default look\n"
             "                              from a script of (format …);\n"
             "                              (style -none) to stop\n"
@@ -1709,15 +1710,15 @@ class CommandInterpreter:
                 raise CommandError(
                     f"The crossing of {self._line_name(join)} and "
                     f"{self._line_name(step.target)} has been fused with a "
-                    f"neighbouring one, {drift:.1f}px away: the canvas treats "
-                    "crossings closer together than "
-                    f"{self.scene.snap_radius():g}px as the one point, which "
-                    "is what makes three concurrent lines meet once rather "
-                    "than three times. Here it would answer with a point "
-                    "that is not on "
-                    f"{self._line_name(step.target)} at all, so it answers "
-                    "with nothing instead. Move the figure a little, or "
-                    "carry a point further along the range."
+                    f"neighbouring one, {drift:.1f}px away: the canvas is "
+                    "treating crossings closer together than "
+                    f"{self.scene.crossing_tolerance():g}px as the one point, "
+                    "which is what makes three lines dragged to concur meet "
+                    "once rather than three times. Here it would answer with "
+                    f"a point that is not on {self._line_name(step.target)} "
+                    "at all, so it answers with nothing instead.\n"
+                    "  (canvas fuse-crossings false)   each crossing its own "
+                    "point unless the lines concur"
                 )
             point = image
         return point
@@ -2337,7 +2338,7 @@ class CommandInterpreter:
     #: Canvas properties ``(canvas …)`` can read, and which of them it can
     #: set. The style is listed but not set here: it has its own form, and
     #: one setting with two spellings is a question of which is stale.
-    CANVAS_PROPERTIES = ("auto-intersect", "style")
+    CANVAS_PROPERTIES = ("auto-intersect", "fuse-crossings", "style")
 
     def _form_canvas(self, args) -> str:
         """``(canvas auto-intersect false)`` — a property of the canvas itself.
@@ -2372,6 +2373,8 @@ class CommandInterpreter:
                 "script and applies it. (canvas) reports it."
             )
         wanted = self._as_flag(args[1])
+        if name == "fuse-crossings":
+            return self._set_fuse_crossings(wanted)
         if not self.scene.set_auto_intersect(wanted):
             return f"auto-intersect was already {self._flag_text(wanted)}."
         self.scene.commit_undo()
@@ -2383,6 +2386,32 @@ class CommandInterpreter:
             "auto-intersect false — only the crossings you ask for are "
             "marked. (point <line> <line>) marks one; the rest were cleared, "
             "except any you had labelled, hidden, built on or asked for."
+        )
+
+    def _set_fuse_crossings(self, wanted: bool) -> str:
+        """Set ``fuse-crossings``, and say what it has become.
+
+        Args:
+            wanted: Whether crossings near each other are the one point.
+
+        Returns:
+            What changed, in words.
+        """
+        if not self.scene.set_fuse_crossings(wanted):
+            return f"fuse-crossings was already {self._flag_text(wanted)}."
+        self.scene.commit_undo()
+        if wanted:
+            return (
+                f"fuse-crossings true — crossings within "
+                f"{self.scene.snap_radius():g}px of each other are the one "
+                "point again."
+            )
+        return (
+            "fuse-crossings false — lines meet at one point only where they "
+            "actually concur. Crossings that merely come close are now "
+            "separate points, which is what a range carried through a "
+            "projectivity needs: its images bunch up, and that bunching is "
+            "the thing being shown."
         )
 
     def _form_canvas_moved(self, args) -> str:
@@ -2415,6 +2444,8 @@ class CommandInterpreter:
         """
         if name == "auto-intersect":
             return self._flag_text(self.scene.auto_intersect())
+        if name == "fuse-crossings":
+            return self._flag_text(self.scene.fuse_crossings())
         path = self.scene.style_path()
         return path if path else "(none)"
 
@@ -3340,7 +3371,10 @@ _CANVAS_USAGE = (
     "   or: (canvas <property>)           report one\n"
     "   or: (canvas)                      list them all\n"
     "  auto-intersect  true/false — whether a point is kept wherever\n"
-    "                  lines cross; false marks only the ones you ask for"
+    "                  lines cross; false marks only the ones you ask for\n"
+    "  fuse-crossings  true/false — whether crossings near each other are\n"
+    "                  the one point; false keeps them apart unless the\n"
+    "                  lines actually concur"
 )
 
 _STYLE_USAGE = (

@@ -108,6 +108,16 @@ class CanvasScene(QGraphicsScene):
     #: the viewport (so their clipped ends are never visible).
     REFERENCE_SIZE = 1200.0
 
+    #: How far apart two crossings may be and still be the one place, in
+    #: scene units, once crossings are no longer fused. Concurrence computes
+    #: to about 1e-12 px here — measured across cevians through a shared
+    #: point, the diagonal triangle of a complete quadrangle, and a pencil of
+    #: twelve, and the same either way, since a concurrence that is a theorem
+    #: comes out of the same arithmetic as one that is a construction. A
+    #: millionth of a pixel is a million times that error, and a millionth of
+    #: anything anyone can see.
+    CONCURRENT_EPS = 1e-6
+
     #: What a new point at infinity is called. Omega is the usual name for an
     #: ideal point; a second one becomes Omega2, and so on.
     INFINITY_LABEL = "Ω"
@@ -156,6 +166,11 @@ class CanvasScene(QGraphicsScene):
         # only the crossings you ask for — a dense net is unreadable with
         # every one of them dotted in.
         self._auto_intersect = True
+        # Whether crossings closer together than the snap distance count as
+        # the one place. On, which is how a figure built by hand wants it:
+        # three lines dragged to concur meet once. Off, only lines that
+        # actually concur do — see :meth:`crossing_tolerance`.
+        self._fuse_crossings = True
         # Lines the style holds that a style may not say; see STYLE_FORMS.
         self._style_refused: list = []
         # How many style passes are running. A count rather than a flag, so a
@@ -1171,6 +1186,46 @@ class CanvasScene(QGraphicsScene):
         """Whether a point is kept wherever lines cross."""
         return self._auto_intersect
 
+    def fuse_crossings(self) -> bool:
+        """Whether crossings near each other count as the one place."""
+        return self._fuse_crossings
+
+    def set_fuse_crossings(self, on: bool) -> bool:
+        """Fuse crossings that are merely near, or only ones that concur.
+
+        Args:
+            on: Whether to fuse by nearness.
+
+        Returns:
+            Whether the setting changed.
+        """
+        on = bool(on)
+        if on == self._fuse_crossings:
+            return False
+        self._fuse_crossings = on
+        self.recompute_intersections()
+        self.settle_definitions()
+        return True
+
+    def crossing_tolerance(self) -> float:
+        """How far apart two crossings may be and still be the one point.
+
+        The snap distance while crossings are fused, which is what makes
+        three lines dragged to concur meet once rather than three times —
+        but it is a distance **on screen**, so it is a distance in scene
+        units that changes with the zoom, and with it the number of points
+        a figure has. :data:`CONCURRENT_EPS` otherwise, which is far below
+        anything drawn and far above the error in computing a crossing, so
+        lines are the one place when they concur and not when they merely
+        come close.
+
+        Returns:
+            The tolerance, in scene units.
+        """
+        if self._fuse_crossings:
+            return self.snap_radius()
+        return self.CONCURRENT_EPS
+
     def set_auto_intersect(self, on: bool) -> bool:
         """Turn automatic crossing points on or off.
 
@@ -1962,7 +2017,7 @@ class CanvasScene(QGraphicsScene):
         """
         # An undefined line has no position, so it crosses nothing.
         lines = [ln for ln in self._lines() if not ln.position_undefined()]
-        tolerance = self.snap_radius()
+        tolerance = self.crossing_tolerance()
         places: list = []
         for first in range(len(lines)):
             for second in range(first + 1, len(lines)):
@@ -2343,7 +2398,10 @@ class CanvasScene(QGraphicsScene):
         # One point per place: if something is already there, that point *is*
         # the meet, and a second one stacked on it would be the same point
         # twice. (N concurrent lines still leave N stacked — see CLAUDE.md.)
-        radius = self.snap_radius()
+        # The same tolerance as grouping crossings with each other, since it
+        # is the same question asked of a point that was placed rather than
+        # computed.
+        radius = self.crossing_tolerance()
         for item in self.items():
             if isinstance(item, PointItem) and not item.is_meet():
                 if QLineF(point, item.center()).length() <= radius:
