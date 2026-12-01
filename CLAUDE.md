@@ -437,6 +437,10 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(format <element> -default)`,
   `(move-snapped-point <point> <fraction>)`,
   `(segment <line> <point> <point>)`, `(segment <line> -full)`,
+  `(segment <segment>)`, `(segment-on <line> <point> <point>)`,
+  `(add-range <segment> <count>)`,
+  `(points-between <line> <point> <point>)`, `(pairs <function> <list>)`,
+  `(canvas fuse-crossings true|false)`,
   `(draw-triangle <p> <p> <p>)`, `(ls [-points|-lines])`, `(range <from>
   <to> <step>)`, `(help)`.
 - **Numbers are values**, not only element names: `(list …)` gathers them,
@@ -451,6 +455,91 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(range …)` includes **both ends** (tolerance 1e-9 on the count, or 9/10
   by tenths from 2/10 stops one short), ignores the step's sign, walks
   either direction, and caps at `RANGE_LIMIT` (200).
+- **A pair is a value, not a list of two, and that is forced.** Lists here
+  are flat — `(list …)` and `(map …)` both flatten, which is what lets forms
+  compose without anyone thinking about depth — so `(list (list P1 P2) (list
+  P3 P4))` gives `(P1 P2 P3 P4)` and there is no nested list to hold a
+  correspondence in. `Pair` therefore sits beside `Segment` as a value, and a
+  list of pairs stays as flat as every other list. Making lists nest instead
+  was never on: it would change a documented rule the whole language leans on.
+- **`_flatten()._opened()` is the only place a pair opens.** A pair reads as
+  its two elements wherever elements are wanted, so `(format <pairs> …)`,
+  `(map join <pairs>)` and the rest work without knowing what a pair is. A
+  matching branch in `_as_list()` was written and deleted: no form can be
+  handed a *bare* pair (the only thing that makes pairs makes a list of
+  them), so it was a second mechanism for one rule — and the fault injection
+  that removed it changed nothing, which is how it was found.
+- **`(pairs …)` is `(map …)` keeping the question beside the answer.** `(map
+  …)` drops the inputs, which is right when the outputs are the drawing;
+  a correspondence is the other case, since *which* point goes to which is
+  the whole content of a projectivity. It demands one answer per element —
+  a function drawing several lines per point is sent to `(map …)`. It is
+  **not** in `NON_RECORDING`: calling a projectivity draws joins and takes
+  crossings, so it builds.
+- **`_surviving()`'s list branch now goes through `_still_held()`**, which
+  drops a pair when **either** half leaves the canvas — half a correspondence
+  is not one. `ElementsPanel._describe_value` recurses for list items rather
+  than calling `element_id` on each, so a pair inside a named list prints as
+  `(P2 P7)` instead of `(? ?)`.
+- **Segments: `(segment …)` draws, `(segment-on …)` names.** The two words
+  differ by `-on` because they are the same part of the same line — the
+  drawing of it, and the thing itself. `Segment` is a value class beside
+  `Perspectivity`/`Projectivity`, holding the **points** rather than their
+  positions, so it follows its ends as they move; `(define s (segment-on …))`
+  names it, `(segment s)` draws it, `_as_segment()` also accepts a line whose
+  drawing is already cut down (`segment_ends()`), so `(add-range L1 10)` works
+  after `(segment L1 P1 P2)`. Reusing `(segment …)` itself as the value former
+  was rejected: it would force a drawing change on anyone who only wanted to
+  name a span, and would change an existing form's return type.
+- **A named value must be added in four places or it misbehaves quietly.**
+  `Segment` cost edits to `_render`/`_element_name`/`_describe` (so it reads
+  back as `(segment-on L1 P1 P2)` rather than a Python repr), `_form_define`
+  (so `.name` is set and messages can say "s can't be used"), `_surviving()`
+  (**the one that bites**: anything not in that pass-through tuple falls to
+  `_on_canvas()`, which calls `shiboken6.isValid()` on a plain Python object)
+  and `NON_RECORDING` (it builds nothing, so a script must not keep it as a
+  step). `ElementsPanel._describe_value` is a fifth, and `Projectivity` had
+  been missing from it — both now render through `described()`.
+- **`(add-range <segment> <n>)` places n points *between* the ends**, cutting
+  the segment into n+1 equal steps. Not n steps: the ends are already points,
+  so including them would stack a duplicate on each — PB-4's complaint,
+  arrived at from the other direction. Even spacing is Euclidean along the
+  line and the docs say so outright; it is the division
+  `(point <line> <fraction>)` already measures in, not a projective claim.
+  The placing goes through `CanvasScene.add_points_along()`, which recomputes
+  crossings and commits undo **once** at the end, as `add_projectivity()`
+  does: the sweep is over every pair of lines, so doing it per point is what
+  made a long range slow, and per-point `commit_undo` would make one range
+  twenty things to undo.
+- **Two guards were written and then deleted for being unreachable.** A
+  `start is end` check in `_segment_of` (`_flatten` keeps each element once,
+  so `(segment-on L1 P1 P1)` arrives as *one* point and is turned away for
+  being one rather than two) and a `len(placed) != count` check in
+  `_form_add_range` (the fractions have just been measured, so
+  `add_points_along` cannot come back short). Both were caught by the
+  harness, not by reading. Two *distinct* points in the same place is the
+  real case, and it is refused where it matters, in `(add-range …)`.
+- **`(points-between …)` reads a range off a segment; `(add-range …)`
+  writes one.** The same argument shapes, the same order (from the end named
+  first), and the same rule about the ends — they are not in the list, which
+  is what *between* says. It is a **question about the figure**, not a replay
+  of the command that placed them: a crossing that arrived between the ends is
+  in the list, and a point that has gone is not. Incidence is the same test
+  `(points-on …)` applies, now factored out as `_lies_on()` so the three forms
+  cannot drift; strictly-between is a `low < f < high` on the fraction along
+  the line, which excludes the ends *and* anything stacked on one, so no
+  explicit `is` check on the ends is wanted (one was not written, rather than
+  written and deleted). The sort is stable, so two points in the same place
+  keep canvas order.
+- **`_segment_named_by(args, usage)` is how a segment is read off arguments**,
+  shared by `(segment-on …)` and `(points-between …)`: one argument is a
+  segment already (or a line drawn as one), two or more are a line and the two
+  points that bound the part, and each form passes its own usage line. It made
+  `(segment-on s)` give back `s`, which matches `(segment s)` accepting one
+  whole and is the reason the helper is worth having over two copies of four
+  lines.
+- **`_as_count()` now takes `noun` and `limit`**, so the pencil and the range
+  share it; `ADD_RANGE_LIMIT` is 200, as `(range …)`'s is.
 - **`_angle_or_none()` must not evaluate its argument.** `(add-line …)`
   picks its form from the first argument, and the points branch evaluates
   that argument again — so evaluating it to test for a number would place
@@ -551,6 +640,113 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `prism/settings.py` also holds the book path/page (see **Panels → Book**) and
   the window layout.
 
+## Projectivities, Coxeter's sense (`(perspectivity …)`, `(projectivity …)`)
+
+- **The word is overloaded in this app, and that is unresolved.** The canvas
+  menu's **Add Projectivity…** makes a *pencil* — lines through a point — which
+  is not what Coxeter means. The console forms use the book's meaning: a
+  correspondence between the points of one line and the points of another. The
+  guide says so in a warning box rather than hiding it. Renaming the menu item
+  to **Add Pencil…** would fix it and is a user-visible change, so it waits for
+  Daniel.
+- `(perspectivity <centre> <from> <to>)` is one perspectivity; `(projectivity
+  <persp> …)` is their product, and the line between two steps is the **axis**
+  (Coxeter's "intermediary line", §1.6 printed page 11; the axis theorem 4.31
+  at §4.3, printed page 37). A perspectivity *is* a projectivity, so one class
+  `Projectivity` holds a list of `Perspectivity` steps and a one-step chain is
+  not a special case.
+- **Which centre comes first is the thing people get wrong**, so it is checked
+  rather than documented. To carry `l` to `n` by way of `m` with centres `A` on
+  `l` and `C` on `n`, the *first* step is `(perspectivity C l m)`: each centre
+  lies on the line the **other** step touches. A centre on its own source or
+  target line is refused, because every join from a point on a line is that
+  line again and the whole range would collapse to one point. The refusal
+  explains the product rule, which is the only place a user meets it.
+- **Steps chain on the line they share, not on an order written down.**
+  `_chained()` turns a piece to meet the one before it — `reversed()` is the
+  same centre with the lines swapped, the same joins, the same correspondence
+  — so `(projectivity (perspectivity P1 L2 L4) (perspectivity P2 L3 L2))`
+  builds the chain L4-L2-L3 instead of being refused for not joining up
+  tail-to-head. It reads back written the way it was made, which is how you
+  see which chain you got. Demanding `steps[-1].target is next.source` was
+  reading "from" and "to" as a direction, when `Perspectivity` itself says
+  they only name the lines.
+- **Where both orientations would join up, what was written wins.** A piece
+  already pointing the way the chain runs is left alone (`piece.target() is
+  end and piece.source() is not end` — the second half is for a chain that
+  comes *back* to the line it left, where both ends are the chain's end), and
+  the first piece is turned only when the second asks it to and leaving it
+  alone would not have joined up at all. So every chain that built before
+  builds identically; this is purely additive.
+- **Either line, either way.** Calling one on a point of the line it *ends*
+  on runs it backwards — `(phi C)` is `A` when `(phi A)` is `C`. The
+  correspondence has no direction; only the way it was written does.
+  `Perspectivity.reversed()` swaps the two lines and keeps the centre (the
+  join that carries a point one way carries it back), and
+  `Projectivity.reversed()` reverses each step *and* their order — the product
+  of the inverses in the opposite order. `_facing` reads the direction off the
+  point rather than taking it as an argument, which is what lets `(map …)`,
+  `(define …)` and a bare call all stay as they were.
+  The one ambiguous case is a point on **both** end lines, which is where they
+  cross. For a single perspectivity that is no ambiguity at all — the crossing
+  corresponds to itself, both readings agree — and that is checked. For a
+  longer chain the two readings differ, and **the written order wins**; the
+  remedy for wanting the other is to write the product the other way round,
+  which the guide shows. A refusal would have been the other option; it was
+  rejected because the natural reading of a named map is the direction it was
+  written in, and a refusal with a remedy the user must type anyway is just a
+  slower way of getting there.
+- **A projectivity is a value, which is why there is so little code.**
+  `(define …)`, calling by name, and `(map …)` all came free: the only wiring
+  was adding `Projectivity` beside `Lambda` in `_eval` and `_apply`. Both forms
+  are in `NON_RECORDING` exactly as `lambda` is — they build nothing until
+  called — while `(define …)` and a call are recorded.
+- **Built from incidence, not coordinates.** A step draws the join
+  (`_join`, which reuses an existing line) and takes `scene.meet_of(join,
+  target)`. So the image is a real crossing and the whole correspondence holds
+  when the figure is dragged — and mapping over a range doesn't stack lines.
+  The price is that a step can fail where arithmetic would not, and those
+  failures are reported rather than approximated.
+- **`meet_of` was blind to a point already standing at the crossing**, and that
+  was a pre-existing bug, not just an obstacle here: `(point L1 L2)` answered
+  "they don't meet on the canvas — they cross off it" when the crossing was a
+  labelled point, which is simply false. The sweep leaves such a point alone
+  rather than stacking a marker on it. Fixed by also looking for a point that
+  is **both** recorded on the two lines *and* standing where they cross.
+  Either half alone is wrong: recorded relations alone admit a point that only
+  anchors a line's visible range, which is *projected* onto the line rather
+  than on it, and nearness alone admits a point that happens to sit at the
+  crossing with the figure saying nothing of the sort. The place comes from a
+  new `_crossing_place`, split out of `_intersection_of` — that one answers
+  None for precisely this case, deliberately, to stop the sweep stacking a
+  marker on a point already there, so it could not be the gate. Without all
+  of this `phi(A)` cannot return `C`, which is the one pair the two centres
+  are.
+- **Crossing markers are not an exact oracle.** `_gather_meeting_places`
+  coalesces places within `snap_radius` (12px) — that is what makes three
+  concurrent lines meet once rather than three times — and a coalesced marker
+  takes the *first* place found, with the extra lines appended to its anchor.
+  Where a construction's own crossings come that close, the image is pulled
+  onto its neighbour's place and is **no longer on the line it should be on**.
+  Measured over a range of 19 points: 2 images came back up to **10.8px wrong,
+  silently**. Now `MEET_DRIFT = 0.5` measures the image's distance from its
+  target line and refuses, naming the fusion and the distance. 5 of the 19 are
+  refused for a different and honest reason — the crossing lies outside the
+  ±2000 scene rect. Every answered point is exact.
+- The harness (`check_projectivity.py`, 55 checks) tests the **mathematics**,
+  not the mechanics: `phi(A)` is `C`, and the cross-joins of two corresponding
+  pairs meet on the axis (Coxeter 4.31) — computed from the returned points,
+  to machine precision, because a marker's own position carries the coalescing
+  error. It also asserts the standing property: over a range, **every answer
+  is exact or refused, never quietly wrong**. Two fault injections confirmed
+  it bites — removing the drift check fails "every answer is exact", and
+  blinding `meet_of` fails both `phi(A) is C` and `(point L1 L2)`.
+- Harness lesson worth keeping: **the sweep's crossing points take ids too**,
+  so `P1` is whichever point the canvas numbers first — in a figure with two
+  lines that is their crossing, not the point just added. A first version of
+  this harness built its axis through `l·n` by accident and the cross-axis
+  check read 6px off. Label points and refer to the labels.
+
 ## The File menu (scripts)
 
 - **File** is the first menu, and every command in it acts on the **open
@@ -609,6 +805,39 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   Off, it skips creation and nothing else: markers already there are still
   claimed, updated and followed as their lines move, so what you asked for
   stays live.
+- **`fuse-crossings`** (`scene._fuse_crossings`, persisted) decides what
+  counts as **one place**. On, two crossings within `snap_radius()` are the
+  one point, which is what makes three lines dragged to concur meet once; off,
+  only `CONCURRENT_EPS` (1e-6 px) apart does. `crossing_tolerance()` is the
+  one accessor, used by `_gather_meeting_places` (grouping crossings with each
+  other) and by `_intersection_of` (a crossing landing on a point that was
+  *placed*). Both are the same question — is this the same place — and both
+  were asking it with the snap distance.
+- **The snap distance was the wrong unit for it.** `snap_radius()` is
+  `SNAP_PX / view scale`, so it is a distance **on screen**: zoom out and
+  crossings that were distinct fuse, which made how many points a figure has
+  depend on the zoom. That is a UI affordance being used as the geometric
+  identity of a point.
+- **The epsilon is set by measurement, not by taste.** Concurrence computes to
+  ~1e-12 px, measured across cevians through a shared point, the diagonal
+  triangle of a complete quadrangle, and a pencil of twelve — and a theorem's
+  concurrence is as exact as a construction's, since both come out of the same
+  doubles. The nearest genuinely distinct crossings in those same figures were
+  25px apart. 1e-6 sits a million-fold clear of both.
+- **Fusing made `(map phi r)` silently wrong**, which is what prompted the
+  switch. The images of an evenly spaced range bunch towards a limit — the
+  content of the subject — so sixteen points came back with four images
+  between them. The `MEET_DRIFT` refusal in `_carry` catches only the part of
+  that where the fused point also leaves the target line; below half a pixel
+  it just answers wrongly. The refusal now names the switch.
+- **It is a switch, not a new default.** Fusing stays on: a figure built by
+  dragging wants three lines that *look* concurrent to meet once, and
+  tightening it for everyone would take that away. Daniel chose the switch
+  over tightening it globally and over tracking which lines a command built.
+- **`(canvas auto-intersect false)` is its companion** for this kind of work.
+  Each step of a chain draws a join and every join crosses every line, so a
+  range of twelve carried across leaves 190 points with auto-intersect on and
+  40 with it off — the same twelve images either way.
 - **`_meet_is_spoken_for()`** is the keep-rule, pulled out of `_apply_meets`
   and now used by both it and the sweep: depended on, bounds a segment,
   labelled, hidden, **or asked for by name**. Switching auto-intersect off
@@ -905,11 +1134,124 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   cannot lose somebody else's. `head_commit()` reads `.git` **directly**
   rather than shelling out to git — an app that runs a subprocess on a
   button press is an app that hangs when the subprocess does.
+- **The assistant can look things up in the books, and turn the reader.**
+  Two more fences: a ```` ```find ```` block is a search (Prism runs it and
+  puts the results back as the **next turn**), and a ```` ```book ```` block
+  naming a book and a printed page turns the Book panel there. See **The
+  books, searchable** for the index behind them.
+- **Fences rather than tool calling, deliberately.** A 3B local model cannot
+  keep to a JSON tool protocol — measured repeatedly on llama3.2, which
+  mangles even the single `issue` block — but it can write a fenced block,
+  because that is the only thing the panel has ever asked of it. The round
+  trip is the same mechanism as a first question: `_start_worker` was lifted
+  out of `send` so a looked-up answer is delivered by exactly the same path.
+- **Turning a page is the one thing the assistant may simply do.** Reading a
+  book is not an action anybody needs protecting from, and it is undone by
+  turning back — so unlike a script, it needs no button. It still goes
+  through the console's own `(book …)` form, so the assistant turning a page
+  is the same act as typing it, and the interpreter stays the only thing
+  holding the panel.
+- **`SEARCH_ROUNDS` is 2**: one search and one chance to narrow it. Without
+  a cap, a model that cannot find a thing searches for it until the context
+  runs out; after the cap the status says it searched twice and is answering
+  from what it has.
+- **A search goes two places on purpose** — into the next turn, which the
+  model reads, and into the transcript as a note, which is what makes the
+  answer checkable. An assistant that quotes a page nobody saw it find is
+  one you have to take on trust.
+- **Known wrinkle, not yet decided**: the books section lives in the
+  **role**, as the `issue` instructions do, so a custom prompt written
+  before this (or from scratch) will not know the two fences exist — the
+  mechanism still works, but nothing tells the model to use it. The command
+  reference avoids this by being appended rather than written; whether
+  Prism's *protocols* should be appended the same way is the open question.
 - **This is "Mode A"** of the design we settled on: conversational, no tools.
   Mode B — the model driving the canvas through `run_prism_command`, with a
   `look_at_canvas` screenshot tool — is the next step, and `backends.py`'s
   seam is the **turn**, so a local model slots in by implementing
   `stream_turn` alone.
+
+## The books, searchable (`prism/library.py`)
+
+- **The shelf is searchable by content**, because the question a reader has
+  is "where does Coxeter prove the fundamental theorem", not "what is on
+  page 95". Both books carry a text layer — they are scans, but OCR'd ones
+  — so `QPdfDocument.getAllText` is enough and **nothing new is installed**.
+  Whicher is 296 pages and 480k characters, Coxeter 175 and 301k.
+- **The text is extracted once into plain Python data, and that is the
+  decision the rest hangs on.** Searching then touches no Qt at all, so the
+  Assistant's worker thread can answer a search without marshalling
+  anything back to the GUI thread — the deadlock CLAUDE.md warns about
+  under **The Assistant** simply does not arise for the read-only half.
+  Only `Library.load` goes near `QPdfDocument`. Checked from a bare
+  `threading.Thread`.
+- **Ranking is BM25 over pages** — no embeddings, no store, no dependency.
+  At 471 pages that is the right size of tool.
+- **BM25 wants one corpus, and the shelf is the corpus.** Scoring each book
+  against its own statistics looked reasonable and ranked disastrously:
+  Coxeter says "projective" on nearly every page, so the term reads as
+  uninformative *within Coxeter* while Whicher's rarer usage scores high,
+  and a shelf-wide search for "the fundamental theorem of projective
+  geometry" returned **five Whicher pages and no Coxeter** though Coxeter
+  states the theorem verbatim. `Library._corpus` is therefore shelf-wide
+  and memoised by the set of books searched.
+- **`STOP_WORDS` was measured, not assumed.** "where does Coxeter prove the
+  fundamental theorem" put an exercises page at rank 1 and the real chapter
+  at rank 4; dropping the query's own filler puts Coxeter printed page 38
+  at rank 1 with all four hits in the right book. A query of nothing but
+  filler keeps its words (`query_tokens`), since answering "the one" badly
+  beats answering it not at all.
+- **Known and left alone, with the evidence**: rank 1 is sometimes the
+  *contents* page (`Desargues theorem` → Coxeter's table of contents), and
+  a bare phrase query can still favour the wrong book
+  ("the fundamental theorem of projective geometry" → Whicher at 1,
+  Coxeter's statement at 3). Two fixes were considered and not made: a
+  phrase-proximity bonus would help the second case but makes contents
+  pages win *more*, since a contents line has the query's words adjacent;
+  and down-weighting front matter would hurt the assistant, for which
+  Coxeter's own index is the best concept-to-page map in the building. The
+  design answer is that the assistant **reads the candidates** before
+  answering, which is why the top five matters and rank 1 does not.
+- **A printed page number is not the PDF page index**, and a printed page is
+  a *label*, a string. Coxeter runs a constant offset of 11; Whicher prints
+  chapter-relative labels like `IV/116`. An offset is believed only when a
+  fifth of the book agrees (`_OFFSET_CONFIDENCE`) — one stray footer number
+  means nothing — and front matter prints nothing and says so rather than
+  guessing.
+- **The OCR is dirty** (`CORRELAnONS`, `dis` for `d is`), which is why
+  scoring is tokenised and why a "find this sentence verbatim" feature
+  would disappoint.
+- Indexes cache under the app-data directory against the file's size and
+  mtime: **0.61s to build Coxeter, 0.008s to read it back**. A cache that is
+  stale, of another version, or unreadable is ignored rather than trusted —
+  it is a saving, never a reason to fail. `PRISM_LIBRARY_CACHE` overrides
+  the location.
+- `library.shelf()` is the app's one `Library`, so indexes built for one
+  question are still in memory for the next; the harnesses make their own
+  with an explicit shelf instead.
+- **`match_book` is the one rule for naming a book**, shared by the library,
+  `settings.find_book` and the console: a case-insensitive substring of the
+  display name, then of the filename. **Several matches is no match** —
+  "geometry" is in both titles on this shelf, and turning to one of them
+  arbitrarily would be worse than saying so.
+
+### `(find …)` and `(book …)`
+
+- **`(find <words…>)`** searches the shelf, `(find -in <book> <words…>)` one
+  book. Inspection, so both are in `NON_RECORDING`: a script that replays a
+  construction should not flip your book.
+- **`(book)`** says what is open and where. **`(book <book> [<printed>])`**
+  turns to a book and to the page it **prints** as that number — what a
+  reader and the book's own index both quote — and `(book <book> -pdf <n>)`
+  turns to a PDF page index, for front matter and anywhere the printed
+  numbering can't be read. A page the book doesn't print is refused *with
+  the remedy* rather than silently clamped.
+- **The interpreter never holds a widget.** `set_book_handler` is the same
+  bargain as `set_command_runner`: it asks for something and is told whether
+  it happened, so `(find …)` still works with no window and `(book …)` says
+  "there is no Book panel open to turn" instead of failing oddly.
+  `MainWindow._show_book_place` raises the dock before turning it, since a
+  page turned behind the Scripts tab is a page nobody sees.
 
 ## Panels
 
@@ -952,7 +1294,56 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   repainted off `cursorPositionChanged` (the line losing currency
   needs redrawing as much as the one gaining it, so the whole strip is
   repainted). Width is measured with the **bold** font, the wider of the two,
-  so the gutter doesn't jostle as the cursor moves. **Run** executes the
+  so the gutter doesn't jostle as the cursor moves.
+  **Parentheses are coloured by depth** (`RainbowParens`, a
+  `QSyntaxHighlighter` on the editor's document), and the pair at the cursor
+  gets a band behind it (`mark_matching_paren`, through `setExtraSelections`).
+  The scanner, **`sexpr.scan_parens`** (written here, moved to the reader
+  when the console turned out to need it too — see below), keeps the reader's
+  own rules: `;` to the end of the line, `"quoted text"` taken whole, a `;`
+  inside a quote ordinary text. A paren the reader would not see must not be
+  coloured or counted, or the editor would be pairing brackets the
+  interpreter never pairs. One scanner serves the highlighter (a block at a
+  time, state carried), the band (the whole document) and the script runner,
+  so none of them can disagree.
+  Depth and "a quote is still open" are carried between lines in the **block
+  state**, packed into Qt's one int as `(depth << 1) | in_string`
+  (`_packed`/`_unpacked`). That packing is also what makes the colours keep
+  up as you type: Qt rehighlights the following blocks when a block's state
+  changes, which is exactly when a paren is added or removed. Quoted text may
+  span lines — `sexpr.tokenize` looks for the closing quote without caring
+  where it is — so `in_string` has to be carried too, and an unclosed quote
+  visibly stops the colouring, which is the truth about the text.
+  Five colours, cycling; **no red in the cycle**, because red means a `)`
+  that closes nothing, which is marked where it stands rather than left for
+  the console to complain about after a run.
+  The band is a **background only** — the depth colour still shows through,
+  and changing the weight would be the one thing that could shift the text
+  under the caret as it moves. It is recomputed from a whole-document scan
+  rather than an index kept across edits, which would have to be right about
+  every edit to be worth anything: measured at **0.15ms for 100 lines, 1.6ms
+  for 1000, 8ms for 5000**. Both `cursorPositionChanged` and `textChanged`
+  are connected (typing covers most of it, but not a script arriving whole,
+  and a stale band is worse than none); `_banded_for` holds the document
+  revision and the cursor position, so the second signal of a keystroke
+  returns without rescanning.
+  **A script is cut into commands by `sexpr.split_commands`, not by lines.**
+  It used to be `for raw in text.splitlines(): run_command(raw)`, so a form
+  written across lines ran as two broken halves: `(define phi (projectivity …`
+  gave "missing ')'", the line finishing it gave "unexpected ')'", and the
+  call after it said the name was unknown — reported by Daniel on 2026-11-30,
+  against the two-line form the guide itself prints. A line is still a
+  command; a form left open at the end of one takes in the lines that finish
+  it, and a blank line or a whole-line remark is skipped between commands but
+  kept inside an unfinished form. A form still open at the end of the script
+  is handed to the reader as it stands, because the reader's complaint names
+  what is wrong and silence would not.
+  The scanner this needs, **`sexpr.scan_parens`, lives with the reader**: it
+  was written for the editor's bracket colours, and when the console turned
+  out to need the same knowledge it moved rather than being copied — the
+  editor must pair exactly the brackets the reader pairs, and two
+  implementations of that could only ever drift apart.
+  **Run** executes the
   *editor's* text, not the file, so an edit can be tried before it's kept;
   Save / Revert alongside (Refresh went with the list). Unsaved edits mark the
   script *modified* and prompt (Save / Discard / Cancel) before New, Open, and

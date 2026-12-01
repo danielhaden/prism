@@ -27,3 +27,7 @@ answers on. It never touches the canvas — see
 ## Writing its instructions
 
 ::: prism.prompt_dialog
+
+## The books, searchable
+
+::: prism.library

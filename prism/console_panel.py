@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from prism.commands import CommandInterpreter
+from prism.sexpr import split_commands
 
 
 class _CommandInput(QLineEdit):
@@ -130,15 +131,17 @@ class ConsolePanel(QDockWidget):
 
         A script's own commands aren't recorded, so replaying one doesn't
         duplicate it into the next thing you save.
+
+        The script is cut into commands by :func:`prism.sexpr.split_commands`
+        rather than by lines: a form left open at the end of a line is
+        finished by the lines after it, which is how a nested form is
+        written.
         """
         self._echo(f"--- running script: {name} ---")
         self._recording = False
         try:
-            for raw in text.splitlines():
-                line = raw.strip()
-                if not line or line.startswith(";"):
-                    continue
-                self.run_command(line)
+            for command in split_commands(text):
+                self.run_command(command)
         finally:
             self._recording = True
         self._echo(f"--- end of {name} ---")

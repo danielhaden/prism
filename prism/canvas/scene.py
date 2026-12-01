@@ -108,6 +108,16 @@ class CanvasScene(QGraphicsScene):
     #: the viewport (so their clipped ends are never visible).
     REFERENCE_SIZE = 1200.0
 
+    #: How far apart two crossings may be and still be the one place, in
+    #: scene units, once crossings are no longer fused. Concurrence computes
+    #: to about 1e-12 px here — measured across cevians through a shared
+    #: point, the diagonal triangle of a complete quadrangle, and a pencil of
+    #: twelve, and the same either way, since a concurrence that is a theorem
+    #: comes out of the same arithmetic as one that is a construction. A
+    #: millionth of a pixel is a million times that error, and a millionth of
+    #: anything anyone can see.
+    CONCURRENT_EPS = 1e-6
+
     #: What a new point at infinity is called. Omega is the usual name for an
     #: ideal point; a second one becomes Omega2, and so on.
     INFINITY_LABEL = "Ω"
@@ -156,6 +166,11 @@ class CanvasScene(QGraphicsScene):
         # only the crossings you ask for — a dense net is unreadable with
         # every one of them dotted in.
         self._auto_intersect = True
+        # Whether crossings closer together than the snap distance count as
+        # the one place. On, which is how a figure built by hand wants it:
+        # three lines dragged to concur meet once. Off, only lines that
+        # actually concur do — see :meth:`crossing_tolerance`.
+        self._fuse_crossings = True
         # Lines the style holds that a style may not say; see STYLE_FORMS.
         self._style_refused: list = []
         # How many style passes are running. A count rather than a flag, so a
@@ -745,6 +760,38 @@ class CanvasScene(QGraphicsScene):
         self.commit_undo()
         return point
 
+    def add_points_along(self, line: LineItem, fractions: list) -> list:
+        """Add a point at each of several fractions along a line.
+
+        What :meth:`add_point_on_line` does, done for a whole range at once.
+        The crossings are recomputed and the undo step taken **once** at the
+        end rather than per point, so a range of twenty points is one action
+        to undo and one sweep of the canvas rather than twenty of each; the
+        sweep is over every pair of lines, so doing it per point is what
+        makes a long range slow.
+
+        Args:
+            line: The line to place them on.
+            fractions: Positions along the line's span, measured as
+                :meth:`position_along_line` does.
+
+        Returns:
+            The new points, in the order the fractions were given, each
+                anchored to the line; empty if the line doesn't cross the
+                frame, since there is then no span to measure along.
+        """
+        if self.position_along_line(line, 0.0) is None:
+            return []  # no span across the frame, so no fraction means a place
+        placed = []
+        for fraction in fractions:
+            point = self.add_point(self.position_along_line(line, fraction))
+            point.set_anchor_line(line)
+            placed.append(point)
+        if placed:
+            self.recompute_intersections()
+            self.commit_undo()
+        return placed
+
     def position_along_line(
         self, line: LineItem, fraction: float
     ) -> QPointF | None:
@@ -1138,6 +1185,46 @@ class CanvasScene(QGraphicsScene):
     def auto_intersect(self) -> bool:
         """Whether a point is kept wherever lines cross."""
         return self._auto_intersect
+
+    def fuse_crossings(self) -> bool:
+        """Whether crossings near each other count as the one place."""
+        return self._fuse_crossings
+
+    def set_fuse_crossings(self, on: bool) -> bool:
+        """Fuse crossings that are merely near, or only ones that concur.
+
+        Args:
+            on: Whether to fuse by nearness.
+
+        Returns:
+            Whether the setting changed.
+        """
+        on = bool(on)
+        if on == self._fuse_crossings:
+            return False
+        self._fuse_crossings = on
+        self.recompute_intersections()
+        self.settle_definitions()
+        return True
+
+    def crossing_tolerance(self) -> float:
+        """How far apart two crossings may be and still be the one point.
+
+        The snap distance while crossings are fused, which is what makes
+        three lines dragged to concur meet once rather than three times —
+        but it is a distance **on screen**, so it is a distance in scene
+        units that changes with the zoom, and with it the number of points
+        a figure has. :data:`CONCURRENT_EPS` otherwise, which is far below
+        anything drawn and far above the error in computing a crossing, so
+        lines are the one place when they concur and not when they merely
+        come close.
+
+        Returns:
+            The tolerance, in scene units.
+        """
+        if self._fuse_crossings:
+            return self.snap_radius()
+        return self.CONCURRENT_EPS
 
     def set_auto_intersect(self, on: bool) -> bool:
         """Turn automatic crossing points on or off.
@@ -1930,7 +2017,7 @@ class CanvasScene(QGraphicsScene):
         """
         # An undefined line has no position, so it crosses nothing.
         lines = [ln for ln in self._lines() if not ln.position_undefined()]
-        tolerance = self.snap_radius()
+        tolerance = self.crossing_tolerance()
         places: list = []
         for first in range(len(lines)):
             for second in range(first + 1, len(lines)):
@@ -2073,6 +2160,14 @@ class CanvasScene(QGraphicsScene):
         so this finds it. It may be hidden — that is a choice about drawing,
         not about whether the point is there.
 
+        It need not be a crossing marker. A point the figure already records
+        on both lines **is** where they meet, since two distinct lines have
+        only the one common point, and the sweep leaves such a point alone
+        rather than stacking a marker on top of it. That is the usual case
+        the moment a construction lands somewhere the figure has already
+        been: without this, the crossing of two lines through a labelled
+        point reads back as no crossing at all.
+
         Args:
             a: One line.
             b: The other.
@@ -2080,6 +2175,8 @@ class CanvasScene(QGraphicsScene):
         Returns:
             The meet point, or None when the two don't currently cross.
         """
+        if a is b:
+            return None  # a line meets itself everywhere, so at no one point
         for point in self._meets:
             if point.position_undefined():
                 continue
@@ -2092,6 +2189,24 @@ class CanvasScene(QGraphicsScene):
             anchor = point.anchor()
             if anchor.references_line(a) and anchor.references_line(b):
                 return point
+        # A point the figure records on both lines, crossing marker or not —
+        # and standing where they actually cross. Both halves are needed.
+        # Recorded relations alone would admit a point that only anchors a
+        # line's visible range, which is projected onto the line rather than
+        # on it; nearness alone would admit a point that happens to sit at
+        # the crossing without the figure saying anything of the sort.
+        # _crossing_place, not _intersection_of: that one answers None for
+        # exactly this case, to stop the sweep stacking a marker on a point
+        # already standing at the crossing. Here that point is the answer.
+        where = self._crossing_place(a, b)
+        if where is not None:
+            tolerance = self.snap_radius()
+            for point in self.ordered_points():
+                if QLineF(point.center(), where).length() > tolerance:
+                    continue
+                on = self.lines_through(point)
+                if any(ln is a for ln in on) and any(ln is b for ln in on):
+                    return point
         if not self._auto_intersect:
             # Nothing was swept up, because the canvas isn't sweeping. Asking
             # for this one is what brings it into being — and marks it as
@@ -2255,17 +2370,38 @@ class CanvasScene(QGraphicsScene):
                 return True
         return False
 
-    def _intersection_of(self, a: LineItem, b: LineItem) -> QPointF | None:
-        # Use the visible (drawn) segment so markers appear where lines cross
-        # — grown by a hair, so a segment bounded by two points keeps the
-        # crossings that bound it (LineItem.meeting_line).
+    def _crossing_place(self, a: LineItem, b: LineItem) -> QPointF | None:
+        """Where two lines cross, as geometry, before any question of markers.
+
+        The *drawn* segments, grown by a hair, so a crossing is where the
+        lines are shown to meet and a segment bounded by two points keeps the
+        crossings that bound it (:meth:`~prism.items.line_item.LineItem.meeting_line`).
+        :meth:`_intersection_of` asks the further question of whether a marker
+        belongs here; this asks only for the place.
+
+        Args:
+            a: One line.
+            b: The other.
+
+        Returns:
+            The crossing, or None when the drawn parts don't meet.
+        """
         kind, point = a.meeting_line(b).intersects(b.meeting_line(a))
         if kind != QLineF.IntersectionType.BoundedIntersection:
+            return None
+        return point
+
+    def _intersection_of(self, a: LineItem, b: LineItem) -> QPointF | None:
+        point = self._crossing_place(a, b)
+        if point is None:
             return None
         # One point per place: if something is already there, that point *is*
         # the meet, and a second one stacked on it would be the same point
         # twice. (N concurrent lines still leave N stacked — see CLAUDE.md.)
-        radius = self.snap_radius()
+        # The same tolerance as grouping crossings with each other, since it
+        # is the same question asked of a point that was placed rather than
+        # computed.
+        radius = self.crossing_tolerance()
         for item in self.items():
             if isinstance(item, PointItem) and not item.is_meet():
                 if QLineF(point, item.center()).length() <= radius:

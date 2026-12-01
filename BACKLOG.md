@@ -69,3 +69,131 @@ restart. Expected: it keeps the page and the layout.
 Kept rather than removed. The second report is what established that the
 fault is seen across restarts too, and the words above are the ones that
 were actually said about it.
+
+## PB-3 · Creating a point or line with the canvas tools logs no command
+
+- **Status**: open
+- **Logged**: 2026-11-28, from the Assistant panel, drafted by Ollama · llama3.2:latest
+- **Seen on**: a4421f7
+
+Clicking the canvas with the point or line tool makes the element but writes
+nothing to the console, so the construction is missing from the session's
+script.
+
+Expected: the same as every other canvas action — it runs as a console
+command and is recorded, so a figure built by clicking replays as one built
+by typing.
+
+> Reported as: Lets log an issue: when I use the buttons to create a point or line with the mouse in the canvas, the command is not logged in the console. It should be.
+
+## PB-4 · Nesting a form that creates something leaves a stray duplicate
+
+- **Status**: open
+- **Logged**: 2026-11-29, from Claude Code
+- **Seen on**: b7b9387
+
+Several forms read the same argument twice — once to see what sort of thing it
+is, once to coerce it — and an argument that is itself a *creating* form runs
+both times. The second element is the one used; the first is left on the canvas,
+unlabelled and stacked exactly underneath, where nothing points at it.
+
+Measured on b7b9387, headless, one horizon line on the canvas:
+
+| command | elements after | should be |
+| --- | --- | --- |
+| `(label (point L1 1/3) Q)` | 2 points | 1 |
+| `(hide (point L1 1/3))` | 2 points | 1 |
+| `(rm (point L1 1/3))` | 1 point | 0 |
+| `(point L1 (add-line 70 (list P1)))` | 3 lines | 1 |
+
+`(format (point L1 1/3) 2)` is clean, so it is not every form.
+
+Expected: a nested form runs **once**, however the form around it reads its
+argument. Nesting is the language's premise — "Commands are S-expressions, so
+they compose" is the first line of `prism/commands.py` — so a form that runs its
+argument twice quietly contradicts it.
+
+Root cause: the pattern at `prism/commands.py:1917`, and the same shape at
+`:1867` and `:1054`:
+
+```python
+value = self._value(args[0])         # the nested form runs, and creates
+...
+element = self._as_element(args[0])  # it runs again, and creates again
+```
+
+`_as_element`, `_as_line` and friends take the *raw* argument and call `_value`
+on it themselves, so passing them `args[n]` a second time re-evaluates it. The
+fix is to coerce the value already in hand rather than the expression, which
+wants a value-taking counterpart to each `_as_*` helper. `(hide …)` reaches it
+by another path (`_each`), so the audit should be of every form, not only the
+three found by grepping for this shape.
+
+Found while answering a question about how to put a point on a line, not from
+the panel: the stray points showed up in a `(points-on …)` list that had two
+points stacked at the same place.
+
+## PB-5 · `(book …)` opens the other book where you left it, not where you asked
+
+- **Status**: open
+- **Logged**: 2026-11-29, from Claude Code
+- **Seen on**: 010c9a8
+
+`(book coxeter 34)` turns to Coxeter, but lands on the page Coxeter was last
+read at rather than on page 34. Only when the reader is **already** on the
+book named does the page take effect — which is why it has gone unnoticed:
+the command is usually given for the book already open.
+
+Measured headless on 010c9a8, the shelf's two books, the reader on Whicher
+(PDF page 107), Coxeter remembered at PDF page 45:
+
+| state | `(book coxeter 34)` reports | reader ends on |
+| --- | --- | --- |
+| Coxeter remembered at 45 | printed 34 (PDF 45) | PDF 107 |
+| Coxeter remembered at 107 | printed 96 (PDF 107) | PDF 107 |
+
+The second row is the telling one: the *message* followed the remembered page
+too, so the reported destination is read back after the jump rather than being
+the page asked for. The reader does not drift there late — it is still on the
+wrong page six seconds later.
+
+Suspected cause, not yet confirmed: `BookPanel.go_to_page`
+(`prism/book_panel.py:334`) returns silently unless the document is
+`Status.Ready`, and switching books reloads it; the reload's own restore of the
+remembered page (`_release_page`, on a 0ms timer, `prism/book_panel.py:437`)
+then runs **after** the jump and puts the reader back. That is the same
+machinery PB-1 added, so the fix wants to keep PB-1 fixed: a jump asked for
+during a load should be remembered and applied instead of the stored page,
+rather than racing it.
+
+Found while re-running the book harness after an unrelated change, with the
+reader left on Whicher; the same harness passed earlier in the week with the
+reader on Coxeter.
+
+## PB-6 · A script's commands were cut at the ends of lines
+
+- **Status**: fixed
+- **Fixed**: 403acda
+- **Logged**: 2026-11-30, from Claude Code, at Daniel's report
+- **Seen on**: 55d2686
+
+A form written across two lines did not run. The Scripts panel's **Run** read
+the script with `splitlines()` and gave each line to the console as a command,
+so
+
+```
+(define phi (projectivity (perspectivity C L1 L3)
+                          (perspectivity A L3 L2)))
+```
+
+reported `Syntax error: missing ')'` on the first line, `Syntax error:
+unexpected ')'` on the second, and then `Unknown command: 'phi'` at the first
+use — the symptom reported, a `(define …)` that would not take.
+
+The same form on one line always worked, and the console's own input is one
+line, so only scripts were affected. The guide prints the two-line form, which
+is where the report came from.
+
+Fixed by cutting the script into forms rather than lines
+(`prism/sexpr.py`'s `split_commands`): a line is still a command, and one left
+open at the end of a line takes in the lines that finish it.

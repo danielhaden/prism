@@ -236,6 +236,7 @@ def capture(scene) -> dict:
         # copying its contents in would fork it per drawing.
         "style": getattr(scene, "_style_path", None),
         "auto_intersect": getattr(scene, "_auto_intersect", True),
+        "fuse_crossings": getattr(scene, "_fuse_crossings", True),
     }
 
 
@@ -312,6 +313,7 @@ def restore(scene, state: dict) -> None:
         scene.restore_style(state.get("style"))
     # Before the recompute, which is what reads it.
     scene._auto_intersect = bool(state.get("auto_intersect", True))
+    scene._fuse_crossings = bool(state.get("fuse_crossings", True))
     scene.recompute_intersections()
     _restore_crossing_labels(scene, lines, state.get("crossings", []))
     # Meets exist only now, so relationships naming one are wired here. Doing

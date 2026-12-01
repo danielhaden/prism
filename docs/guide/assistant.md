@@ -197,3 +197,28 @@ It is said, not blocked — the script is still yours to keep, fix or throw
 away. This is worth most with a local model, which will cheerfully invent
 `(add-horizon …)` where Prism has `(add horizon …)`, and write a perfectly
 confident paragraph explaining it.
+
+## Asking it about the books
+
+The Book panel's books are searchable, so the assistant can be asked where
+something is rather than told. "Where does Coxeter prove the fundamental
+theorem?" makes it search, read a few candidate pages, answer with the page
+the book itself prints, and turn the reader there.
+
+What happens is visible rather than implied. The transcript notes each
+search and the pages it found, so an answer can be checked against what it
+actually read. It may search twice before it has to answer with what it has.
+
+The same two things can be done directly, with no model at all:
+
+| Command | What it does |
+| --- | --- |
+| `(find <words…>)` | pages of the books that answer a phrase |
+| `(find -in <book> <words…>)` | the same, in one book |
+| `(book)` | which book is open, and where |
+| `(book <book> <printed>)` | turn to the page a book prints as that number |
+| `(book <book> -pdf <n>)` | turn to a PDF page index, for front matter |
+
+Pages are quoted as the book prints them, which is not the same as the PDF's
+page index — Coxeter's printed page 38 is the PDF's page 49, and Whicher
+prints chapter-relative numbers like `IV/116`.

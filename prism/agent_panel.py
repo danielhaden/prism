@@ -14,7 +14,7 @@ them in between.
 import os
 from typing import Callable
 
-from PySide6.QtCore import QRectF, QRegularExpression, Qt, Signal
+from PySide6.QtCore import QRectF, QRegularExpression, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -50,10 +50,13 @@ from prism.agent.prompt import (
     BUILTIN_PROMPT_NAME,
     canvas_context,
     check_script,
+    extract_book,
+    extract_find,
     extract_issue,
     extract_script,
     system_prompt,
 )
+from prism import library
 from prism.backlog import backlog_path, log_issue
 from prism.agent.worker import AgentWorker
 from prism.prompt_dialog import PromptDialog
@@ -134,6 +137,12 @@ CARD_PAD_Y = 5
 #: Room down each side of the page, which is also what a card is padded into.
 PAGE_MARGIN = 12
 #: The → that files a report, and how far in from the card's corner it sits.
+#: How many times the assistant may search the books before it has to
+#: answer. Two: one search, and one chance to narrow it. More than that and
+#: a model that cannot find a thing searches for it until the context runs
+#: out.
+SEARCH_ROUNDS = 2
+
 MARK_SIZE = 22
 MARK_INSET = 4
 
@@ -708,6 +717,9 @@ class AgentPanel(QDockWidget):
         #: replies to a bug report in prose leaves nothing to log, and by
         #: then the box has been emptied by sending.
         self._last_asked = ""
+        #: How many times the books have been searched for the question in
+        #: hand, capped at :data:`SEARCH_ROUNDS`.
+        self._searches = 0
         self._pending_prose = ""
 
         prose = _font(PROSE_FAMILIES, PROSE_POINT_SIZE)
@@ -999,6 +1011,22 @@ class AgentPanel(QDockWidget):
         self._issue = None
         self._keep_button.setEnabled(False)
         self._sync_log_button()
+        self._searches = 0
+        self._start_worker()
+        return True
+
+    def _start_worker(self) -> bool:
+        """Put whatever is in the history to the model.
+
+        Shared by :meth:`send` and the follow-up a book search starts, so a
+        looked-up answer is delivered by exactly the same machinery as a
+        first question.
+
+        Returns:
+            Whether a turn was started.
+        """
+        if self._worker is not None or self._backend is None:
+            return False
         self._pending_prose = ""
         self._begin("Thinking…")
         self._worker = AgentWorker(
@@ -1036,6 +1064,7 @@ class AgentPanel(QDockWidget):
         self._script = None
         self._issue = None
         self._last_asked = ""
+        self._searches = 0
         self._keep_button.setEnabled(False)
         self._sync_log_button()
         self._transcript.clear()
@@ -1171,7 +1200,100 @@ class AgentPanel(QDockWidget):
                     + "\n".join(f"      {line}" for line in problems)
                 )
                 note = f"{len(problems)} line(s) won't run — see above. " + note
+
+        turn_to = extract_book(text)
+        if turn_to is not None:
+            note = self._turn_to(*turn_to) + " " + note
+
+        looking_up = extract_find(text)
+        if looking_up and self._searches < SEARCH_ROUNDS:
+            self._searches += 1
+            found = self._look_up(looking_up)
+            self._end(note)
+            # Queued rather than started here: this runs from the worker's
+            # own done signal, and the next turn must not begin until that
+            # worker has finished and been let go of.
+            self._messages.append({"role": "user", "content": found})
+            QTimer.singleShot(0, self._start_worker)
+            return
+        if looking_up:
+            note = ("It has searched twice; answering from what it found. "
+                    + note)
         self._end(note)
+
+    # -- The books ---------------------------------------------------------
+
+    def _look_up(self, spec: str) -> str:
+        """Search the books, and say in the transcript what came back.
+
+        The results go two places on purpose: into the next turn, which is
+        what the model reads, and into the transcript as a note, which is
+        what makes the answer checkable. An assistant that quotes a page
+        nobody saw it find is one you have to take on trust.
+
+        Args:
+            spec: The body of a ``find`` block — the words, optionally after
+                a first line of ``-in <book>``.
+
+        Returns:
+            The results, wrapped for the model's next turn.
+        """
+        book = ""
+        lines = [line.strip() for line in spec.splitlines() if line.strip()]
+        if lines and lines[0].lower().startswith("-in"):
+            book = lines[0][3:].strip().lstrip(":").strip()
+            lines = lines[1:]
+        query = " ".join(lines).strip()
+
+        self._transcript.start_turn(NOTE)
+        if not query:
+            self._append("Asked to search for nothing.")
+            return "<books>\nThat search had no words in it.\n</books>"
+
+        where = f" in {book}" if book else ""
+        hits = library.shelf().search(query, book=book)
+        if not hits:
+            self._append(f"Searched{where} for “{query}” — nothing.")
+            return (f"<books>\nNothing{where} for “{query}”. Try other "
+                    f"words, or say you could not find it.\n</books>")
+
+        self._append(f"Searched{where} for “{query}”:\n"
+                     + "\n".join(f"  {hit.where()}" for hit in hits))
+        lines = [f"Pages for “{query}”{where}, best first:"]
+        for hit in hits:
+            printed = hit.printed or "(unnumbered)"
+            lines.append(f"- {hit.book}, printed page {printed}, "
+                         f"PDF page {hit.page}:")
+            lines.append(f"  {hit.snippet}")
+        lines.append("Answer from these. Quote the printed page, not the "
+                     "PDF page.")
+        return "<books>\n" + "\n".join(lines) + "\n</books>"
+
+    def _turn_to(self, book: str, printed: str) -> str:
+        """Turn the Book panel to a page the assistant named.
+
+        Run as the console's own ``(book …)`` form, so the assistant turning
+        a page is the same act as typing it — and so the interpreter, which
+        already owns the handler, stays the only thing that holds the panel.
+
+        Args:
+            book: The book, as the assistant wrote it.
+            printed: The page, as the book prints it.
+
+        Returns:
+            A line for the status, saying where it went or why it did not.
+        """
+        name = book.strip().strip('"').strip()
+        self._transcript.start_turn(NOTE)
+        if not name:
+            self._append("Asked to turn to a page of no book.")
+            return "No book named."
+        answer, good = self._interpreter().run(f'(book "{name}" {printed})')
+        answer = (answer or "").strip()
+        self._append(answer or f"Turned to {name} {printed}.")
+        if not good or "No single book" in answer or "prints no page" in answer:
+            return "It could not turn there — see the note."
+        return f"Turned the reader to {name} {printed}."
 
     def _on_failed(self, message: str) -> None:
         # The question goes back out of the history: leaving it there would

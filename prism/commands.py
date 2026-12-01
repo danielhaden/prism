@@ -20,8 +20,15 @@ import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
+from collections.abc import Callable
+
+from prism import library, settings
 from prism.items import LineItem, PointItem
 from prism.sexpr import SexprError, parse
+
+#: How much of a search hit's snippet the console prints. The library keeps
+#: more than this; a console that prints it all buries the next hit.
+_SNIPPET_IN_CONSOLE = 170
 
 
 class CommandError(Exception):
@@ -51,6 +58,225 @@ class Lambda:
 
     def __repr__(self) -> str:
         return f"<Lambda {self.name or '?'}({', '.join(self.params)})>"
+
+
+class Pair:
+    """Two things held together, as one value.
+
+    Lists in this language are **flat** — ``(list …)`` and ``(map …)`` both
+    flatten, so that forms compose without anyone having to think about
+    depth. That leaves no way to say "these two go together", which is
+    exactly what a correspondence is: a point and the point it is carried
+    to. A pair is therefore a value rather than a list of two, and a list of
+    pairs stays as flat as every other list in the language.
+
+    It reads as a two-element list wherever elements are wanted, so the
+    forms that take points take pairs of them without knowing what a pair
+    is: ``(map join (pairs phi r))`` draws the join of each point to its
+    correspondent.
+    """
+
+    def __init__(self, first: object, second: object):
+        """
+        Args:
+            first: The thing on the left of the pair — whatever a form can
+                hand back, which for a correspondence is a point.
+            second: The thing on the right.
+        """
+        self.first = first
+        self.second = second
+
+    def both(self) -> list:
+        """The two, as a list — what a pair reads as where a list is wanted."""
+        return [self.first, self.second]
+
+    def described(self, name: Callable) -> str:
+        """How it reads back, e.g. ``(P2 P5)``.
+
+        Args:
+            name: Gives an element's console name, e.g. ``P1``.
+
+        Returns:
+            The text.
+        """
+        return f"({name(self.first)} {name(self.second)})"
+
+    def __repr__(self) -> str:
+        return f"<Pair {self.first!r}, {self.second!r}>"
+
+
+class Segment:
+    """The part of a line between two of its points, as a value.
+
+    Not a drawing. ``(segment …)`` cuts a line's drawing down to this part;
+    this is the part itself, named so it can be measured along and handed
+    about. The two **points** are kept rather than where they are, so a
+    segment follows its ends as they move — the same way the drawn segment
+    does.
+
+    A projective line is a closed curve, so two points on it bound *two*
+    parts rather than one. The part meant here is the one between them along
+    the line's span across the reference frame, because that span is what
+    :meth:`~prism.canvas.scene.CanvasScene.fraction_along_line` measures and
+    so the only one the console can name positions in.
+    """
+
+    def __init__(
+        self,
+        line: LineItem,
+        start: PointItem,
+        end: PointItem,
+        name: str = None,
+    ):
+        """
+        Args:
+            line: The line the segment lies on.
+            start: The point it runs from.
+            end: The point it runs to.
+            name: Set by ``(define …)``, so messages can name it.
+        """
+        self.line = line
+        self.start = start
+        self.end = end
+        #: Set by ``(define …)``, so messages can name it.
+        self.name = name
+
+    def ends(self) -> tuple:
+        """The two bounding points, in the order they were named."""
+        return (self.start, self.end)
+
+    def described(self, name: Callable) -> str:
+        """How it reads back, in the form it would be typed in.
+
+        Args:
+            name: Gives an element's console name, e.g. ``L1``.
+
+        Returns:
+            The text, as one form.
+        """
+        return (
+            f"(segment-on {name(self.line)} {name(self.start)} "
+            f"{name(self.end)})"
+        )
+
+    def __repr__(self) -> str:
+        return f"<Segment {self.name or '?'} on {self.line!r}>"
+
+
+class Perspectivity:
+    """A range on one line carried from a point onto another line.
+
+    Coxeter's perspectivity (§1.6, printed page 10): the join of the centre
+    to each point of the source line meets the target line in the
+    corresponding point.
+
+    The centre lies on **neither** line. A centre on either one would carry
+    the whole range to that single point, because every join from a point on
+    a line is that line again — a correspondence in name only.
+    """
+
+    def __init__(self, centre: PointItem, source: LineItem, target: LineItem):
+        """
+        Args:
+            centre: The point the range is projected from.
+            source: The line the range starts on.
+            target: The line it is carried to.
+        """
+        self.centre = centre
+        self.source = source
+        self.target = target
+
+    def reversed(self) -> "Perspectivity":
+        """The same correspondence, read from the other line.
+
+        A perspectivity is a relation between two ranges, not a procedure
+        run on one of them: the join that carries a point of the source to
+        the target is the join that carries that point of the target back.
+        So the inverse is the perspectivity from the **same centre**, with
+        the lines swapped — nothing else changes, and nothing new is drawn.
+        """
+        return Perspectivity(self.centre, self.target, self.source)
+
+
+class Projectivity:
+    """A chain of perspectivities, applied in order — or in reverse.
+
+    The chain is written in an order, but the correspondence it holds has no
+    direction: a point on the line it ends on is carried back to the line it
+    starts from by running the steps the other way (:meth:`reversed`).
+
+    Every projectivity relating ranges on two distinct lines is the product of
+    two perspectivities, and the line their intermediate range lies on is its
+    **axis** — Coxeter's "intermediary line" (§1.6, printed page 11; the axis
+    again at §4.3, printed page 37). A single perspectivity is already a
+    projectivity, the simplest kind, so one class is both and a one-step chain
+    is not a special case.
+
+    What is kept is the **relation**, not a matrix: a step is applied by
+    actually drawing the join and taking the crossing, so the image is a
+    crossing on the canvas and the whole correspondence moves when the figure
+    moves. The cost is that a step can fail for reasons a matrix would not
+    have — a crossing off the frame has nowhere to be marked — and those are
+    reported rather than approximated.
+    """
+
+    def __init__(self, steps: list, name: str = None):
+        """
+        Args:
+            steps: The perspectivities, in the order they apply.
+            name: Set by ``(define …)``, so messages can name it.
+        """
+        self.steps = list(steps)
+        #: Set by ``(define …)``, so messages can name it.
+        self.name = name
+
+    def source(self) -> LineItem:
+        """The line a point must start on."""
+        return self.steps[0].source
+
+    def target(self) -> LineItem:
+        """The line the corresponding point lands on."""
+        return self.steps[-1].target
+
+    def axes(self) -> list:
+        """The lines the intermediate ranges lie on, between the steps.
+
+        For the two-perspectivity product this is the one axis.
+
+        Returns:
+            The intermediate lines, in order; empty for a perspectivity.
+        """
+        return [step.target for step in self.steps[:-1]]
+
+    def reversed(self) -> "Projectivity":
+        """The chain run the other way: each step reversed, in reverse order.
+
+        The product of the inverses, in the opposite order, which is the
+        inverse of the product. It keeps the name, so a message about a step
+        still says which projectivity the caller asked for.
+        """
+        return Projectivity(
+            [step.reversed() for step in reversed(self.steps)], self.name
+        )
+
+    def described(self, name: Callable) -> str:
+        """How it reads back, in the form it would be typed in.
+
+        Args:
+            name: Gives an element's console name, e.g. ``L1``.
+
+        Returns:
+            The text, as one form.
+        """
+        steps = " ".join(
+            f"(perspectivity {name(step.centre)} {name(step.source)} "
+            f"{name(step.target)})"
+            for step in self.steps
+        )
+        return steps if len(self.steps) == 1 else f"(projectivity {steps})"
+
+    def __repr__(self) -> str:
+        return f"<Projectivity {self.name or '?'} in {len(self.steps)} step(s)>"
 
 
 def parse_fraction(text: str) -> float | None:
@@ -91,6 +317,10 @@ class CommandInterpreter:
         #: which a closure *replaces* rather than extends, so it would never
         #: grow for a function that calls itself.
         self._depth = 0
+        #: What turns the Book panel, set by ``MainWindow``. None when there
+        #: is no panel to turn — headless, or the console used on its own —
+        #: and then ``(book …)`` says so rather than failing oddly.
+        self._book_handler = None
         self._forms = {
             "add": self._form_add,
             "clear": self._form_clear,
@@ -105,6 +335,8 @@ class CommandInterpreter:
             "hide": self._form_hide,
             "show": self._form_show,
             "segment": self._form_segment,
+            "segment-on": self._form_segment_on,
+            "add-range": self._form_add_range,
             "label": self._form_label,
             "format": self._form_format,
             "list": self._form_list,
@@ -112,6 +344,7 @@ class CommandInterpreter:
             "define": self._form_define,
             "lambda": self._form_lambda,
             "map": self._form_map,
+            "pairs": self._form_pairs,
             "draw-triangle": self._form_draw_triangle,
             "draw-cevians": self._form_draw_cevians,
             "points": self._form_points,
@@ -120,6 +353,7 @@ class CommandInterpreter:
             "lines-through": self._form_lines_through,
             "points-on": self._form_points_on,
             "points-off": self._form_points_off,
+            "points-between": self._form_points_between,
             "join": self._form_join,
             "diff": self._form_diff,
             "intersect": self._form_intersect,
@@ -129,6 +363,10 @@ class CommandInterpreter:
             "repeat": self._form_repeat,
             "range": self._form_range,
             "help": self._form_help,
+            "find": self._form_find,
+            "book": self._form_book,
+            "perspectivity": self._form_perspectivity,
+            "projectivity": self._form_projectivity,
         }
 
     # -- Entry point -------------------------------------------------------
@@ -136,8 +374,10 @@ class CommandInterpreter:
     #: Forms that only inspect; they aren't worth recording into a script.
     NON_RECORDING = {
         "ls", "help", "points", "lines", "meets", "lines-through", "points-on",
-        "points-off", "diff", "without", "intersect", "take", "last", "lambda",
-        "range",
+        "points-off", "points-between", "diff", "without", "intersect",
+        "take", "last", "lambda",
+        "range", "find", "book", "perspectivity", "projectivity",
+        "segment-on",
     }
 
     def execute(self, text: str) -> str:
@@ -215,7 +455,7 @@ class CommandInterpreter:
             return form(expression[1:])
         # A built-in form wins over a name, so the language can't be shadowed.
         bound = self._lookup(head)
-        if isinstance(bound, Lambda):
+        if isinstance(bound, (Lambda, Projectivity)):
             return self._apply(bound, expression[1:], head)
         if bound is not None:
             raise CommandError(
@@ -260,18 +500,15 @@ class CommandInterpreter:
         with an error from deep inside Qt.
         """
         value = self._variables[name]
-        if isinstance(value, Lambda):
+        if isinstance(value, (Lambda, Projectivity, Segment)):
+            # Like a lambda, this is checked when it runs, not when it is
+            # looked up: (perspectivity …) and (segment-on …) hold elements,
+            # and saying so at the point of use names which one went.
             return value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value  # a number has nothing on the canvas to outlive
         if isinstance(value, list):
-            kept = [
-                item
-                for item in value
-                # Numbers are not on the canvas and never were, so they
-                # are not what this prunes.
-                if isinstance(item, (int, float)) or _on_canvas(item)
-            ]
+            kept = [item for item in value if self._still_held(item)]
             if len(kept) != len(value):
                 self._variables[name] = kept
             if not kept:
@@ -283,6 +520,26 @@ class CommandInterpreter:
             del self._variables[name]
             raise CommandError(f"{name!r} is no longer on the canvas.")
         return value
+
+    @staticmethod
+    def _still_held(item) -> bool:
+        """Whether a named list should keep this item.
+
+        Numbers are not on the canvas and never were, so they are not what
+        this prunes. A **pair** goes when either of its two does: half a
+        correspondence is not one, and the list is a list of pairs.
+
+        Args:
+            item: One item of a named list.
+
+        Returns:
+            Whether to keep it.
+        """
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            return True
+        if isinstance(item, Pair):
+            return all(_on_canvas(part) for part in item.both())
+        return _on_canvas(item)
 
     # -- Argument coercion -------------------------------------------------
 
@@ -374,6 +631,12 @@ class CommandInterpreter:
         """A value as the user would recognise it, never a raw Python repr."""
         if isinstance(value, Lambda):
             return value.name or value.described()
+        if isinstance(value, Projectivity):
+            return value.name or value.described(self._element_name)
+        if isinstance(value, Segment):
+            return value.name or value.described(self._element_name)
+        if isinstance(value, Pair):
+            return value.described(self._element_name)
         if isinstance(value, (PointItem, LineItem)):
             return self._element_name(value)
         if isinstance(value, list):
@@ -467,6 +730,158 @@ class CommandInterpreter:
 
     # -- Forms -------------------------------------------------------------
 
+    # -- The books ---------------------------------------------------------
+
+    def set_book_handler(self, handler: Callable | None) -> None:
+        """Say what turns the Book panel.
+
+        The same bargain as :meth:`prism.canvas.scene.CanvasScene.set_command_runner`:
+        the interpreter asks for something to happen and is told whether it
+        did, so it stays usable with no window around it.
+
+        Args:
+            handler: Called as ``handler(book, page)`` with a book name and a
+                zero-based PDF page, or ``-1`` to switch books without
+                moving; returns whether it found the book.
+        """
+        self._book_handler = handler
+
+    def _form_find(self, args) -> str:
+        """Search the books on the shelf for a phrase.
+
+        ``(find <words…>)`` searches the whole shelf; ``(find -in <book>
+        <words…>)`` searches one. Inspection, so it records nothing into a
+        script.
+
+        The first search of a book builds its page index, which is about
+        0.6s; after that it is milliseconds, and cached between sessions.
+
+        Args:
+            args: The words to look for, optionally after ``-in <book>``.
+
+        Returns:
+            The pages that answered, best first, each with a snippet.
+        """
+        book = ""
+        words = []
+        position = 0
+        while position < len(args):
+            token = str(args[position])
+            if token.lower() in ("-in", "-book"):
+                position += 1
+                if position >= len(args):
+                    raise CommandError(
+                        "(find -in <book> <words…>) needs a book after -in")
+                book = str(args[position])
+            else:
+                words.append(token)
+            position += 1
+        query = " ".join(words).strip()
+        if not query:
+            raise CommandError("(find <words…>) needs something to look for")
+
+        shelf = library.shelf()
+        if not shelf.titles():
+            return "There are no books on the shelf — Settings → Add Book…."
+        if book and settings.find_book(book) < 0:
+            return self._no_such_book(book)
+
+        hits = shelf.search(query, book=book)
+        if not hits:
+            where = f" in {book}" if book else ""
+            return f"Nothing{where} for “{query}”."
+        lines = [f"{len(hits)} page{'s' if len(hits) > 1 else ''} for “{query}”:"]
+        for hit in hits:
+            lines.append(f"  {hit.where()}")
+            lines.append(f"    {hit.snippet[:_SNIPPET_IN_CONSOLE]}")
+        return "\n".join(lines)
+
+    def _form_book(self, args) -> str:
+        """Report on the open book, or turn to one.
+
+        ``(book)`` says what is open and where. ``(book <name>)`` turns to a
+        book, keeping its own page. ``(book <name> <printed>)`` turns to a
+        page by the number **the book prints**, which is what a reader and
+        the book's own index both quote; ``(book <name> -pdf <n>)`` turns to
+        a PDF page index instead, for the front matter and anywhere the
+        printed numbering cannot be read.
+
+        Args:
+            args: A book name, optionally a page, optionally ``-pdf``.
+
+        Returns:
+            Where the panel ended up, or why it could not go there.
+        """
+        if not args:
+            return self._describe_book()
+        tokens = [str(arg) for arg in args]
+        by_index = any(token.lower() in ("-pdf", "-index") for token in tokens)
+        tokens = [token for token in tokens
+                  if token.lower() not in ("-pdf", "-index")]
+        name = tokens[0] if tokens else ""
+        wanted = tokens[1] if len(tokens) > 1 else ""
+
+        if settings.find_book(name) < 0:
+            return self._no_such_book(name)
+        shelf = library.shelf()
+
+        page = -1
+        if wanted:
+            if by_index:
+                try:
+                    page = int(wanted)
+                except ValueError:
+                    raise CommandError(f"“{wanted}” is not a page number")
+            else:
+                page = shelf.page_of_label(name, wanted)
+                if page < 0:
+                    return (f"{name} prints no page {wanted}. "
+                            f"(book {name} -pdf <n>) turns to a PDF page.")
+
+        if self._book_handler is None:
+            return "There is no Book panel open to turn."
+        if not self._book_handler(name, page):
+            return self._no_such_book(name)
+        if page < 0:
+            return self._describe_book()
+        return self._describe_book()
+
+    def _describe_book(self) -> str:
+        """What is open, and where in it.
+
+        Returns:
+            One line, or an invitation when the shelf is empty.
+        """
+        shelf_entries = settings.books()
+        if not shelf_entries:
+            return "There are no books on the shelf — Settings → Add Book…."
+        current = settings.current_book()
+        if not 0 <= current < len(shelf_entries):
+            return "No book is open."
+        name = shelf_entries[current]["name"]
+        page = settings.book_page()
+        label = library.shelf().printed_label(name, page)
+        where = f"printed page {label} (PDF page {page})" if label else f"PDF page {page}"
+        others = [entry["name"] for entry in shelf_entries if entry["name"] != name]
+        trailing = f"\nAlso on the shelf: {', '.join(others)}." if others else ""
+        return f"{name}, {where}.{trailing}"
+
+    def _no_such_book(self, name: str) -> str:
+        """Say that a book was not found, and what is there instead.
+
+        Args:
+            name: What was asked for.
+
+        Returns:
+            The message. A name matching several books is as much a miss as
+                one matching none, so this covers both.
+        """
+        titles = [entry["name"] for entry in settings.books()]
+        if not titles:
+            return "There are no books on the shelf — Settings → Add Book…."
+        return (f"No single book matches “{name}”. On the shelf: "
+                f"{', '.join(titles)}.")
+
     def _form_help(self, args) -> str:
         return (
             "Commands are S-expressions, e.g. (add horizon 1/3).\n"
@@ -492,9 +907,18 @@ class CommandInterpreter:
             "  (point <line> <line>)       the point where two lines meet\n"
             "  (point <line> infinity)     the point at infinity it runs to;\n"
             "                              parallel lines all share one\n"
+            "  (find <words…>)             pages of the books on the shelf\n"
+            "                              that answer a phrase;\n"
+            "                              (find -in <book> …) one book\n"
+            "  (book)                      which book is open, and where\n"
+            "  (book <book> [<printed>])   turn to a book, and to the page\n"
+            "                              it prints as that number;\n"
+            "                              (book <book> -pdf <n>) turns to\n"
+            "                              a PDF page index\n"
             "  (canvas <property> <value>) a property of the canvas itself;\n"
             "                              (canvas) lists them. So far:\n"
             "                              auto-intersect true/false\n"
+            "                              fuse-crossings true/false\n"
             "  (style \"<script>\")         take the canvas's default look\n"
             "                              from a script of (format …);\n"
             "                              (style -none) to stop\n"
@@ -522,15 +946,31 @@ class CommandInterpreter:
             "                              between two points on it, and\n"
             "                              follow them as they move\n"
             "  (segment <line> -full)      draw the whole line again\n"
+            "  (segment-on <line> <p> <p>) that same part as a **value**,\n"
+            "                              drawing nothing: name it and\n"
+            "                              measure along it. (segment <seg>)\n"
+            "                              then draws it\n"
+            "  (add-range <segment> <n>)   n points evenly spaced between\n"
+            "                              the segment's ends, anchored to\n"
+            "                              its line; the ends are already\n"
+            "                              points, so they are not repeated\n"
             "  (draw-triangle <p> <p> <p>) the three sides joining three\n"
             "                              points (or a list of three)\n"
             "  (draw-cevians <tri> <line>) from each crossing on the line,\n"
             "                              an edge to the vertex lacking one\n"
+            "  (perspectivity <c> <l> <m>) the range on l projected from c\n"
+            "                              onto m; a value — call it on a\n"
+            "                              point of either line, either way\n"
+            "  (projectivity <persp> …)    their product; steps chain\n"
+            "                              through the line they share,\n"
+            "                              and that line is the axis\n"
             "  (points) / (lines)          everything on the canvas\n"
             "  (meets <lines>)             where those lines cross\n"
             "  (lines-through <point>)     the lines it lies on\n"
             "  (points-on <line> [<pts>])  those that lie on it\n"
             "  (points-off <line> [<pts>]) those that do not\n"
+            "  (points-between <line>      those between two of its points —\n"
+            "   <p> <p>)                   the range on that segment, read off\n"
             "  (join <points>)             a line between every pair\n"
             "  (diff <list> <list>)        what is in the first but not the\n"
             "                              second\n"
@@ -549,6 +989,10 @@ class CommandInterpreter:
             "  (define (<name> <p> …) …)   name a function, the short way;\n"
             "                              then (<name> P1) calls it\n"
             "  (map <function> <list>)     call it on each element in turn\n"
+            "  (pairs <function> <list>)   the same calls, but each element\n"
+            "                              kept beside its answer: ((P2 P5)\n"
+            "                              (P3 P6)). A projectivity over a\n"
+            "                              range reads as the correspondence\n"
             "  (ls [-points | -lines])     list canvas elements\n"
             "  (help)                      show this help\n"
             "\n"
@@ -826,29 +1270,35 @@ class CommandInterpreter:
             )
         return lines
 
-    def _as_count(self, argument) -> int:
-        """A whole number of lines, within :data:`PENCIL_LIMIT`.
+    def _as_count(
+        self, argument, noun: str = "lines", limit: int = None
+    ) -> int:
+        """A whole number of things to make, within a limit.
 
         Args:
             argument: The count, or a form yielding one.
+            noun: What is being counted, for the messages.
+            limit: The most that may be asked for; :data:`PENCIL_LIMIT` by
+                default, which is what a pencil wants.
 
         Returns:
             The count.
         """
+        cap = self.PENCIL_LIMIT if limit is None else limit
         value = self._value(argument)
         number = parse_fraction(value)
         if number is None:
             raise CommandError(
-                f"Couldn't read {value!r} as a number of lines."
+                f"Couldn't read {value!r} as a number of {noun}."
             )
         if number != int(number):
             raise CommandError(
-                f"A pencil has a whole number of lines (got {number:g})."
+                f"That takes a whole number of {noun} (got {number:g})."
             )
         count = int(number)
-        if count < 1 or count > self.PENCIL_LIMIT:
+        if count < 1 or count > cap:
             raise CommandError(
-                f"Draw between 1 and {self.PENCIL_LIMIT} lines (got {count})."
+                f"Ask for between 1 and {cap} {noun} (got {count})."
             )
         return count
 
@@ -1102,6 +1552,295 @@ class CommandInterpreter:
             )
         return line
 
+    # -- Projectivities ----------------------------------------------------
+
+    def _form_perspectivity(self, args) -> Projectivity:
+        """``(perspectivity C L1 L2)`` — the range on L1 projected from C onto L2.
+
+        Coxeter's perspectivity, §1.6 (printed page 10). It is a **value**,
+        not a drawing: nothing is constructed until it is called on a point::
+
+            (define p (perspectivity C L1 L2))
+            (p A)      ; A on L1, the answer on L2
+            (p B)      ; B on L2, the answer on L1
+
+        Either line will do. The correspondence is between the two ranges,
+        and the same join reads it in both directions, so the point decides
+        which way it is read — "from" and "to" name the lines, not a
+        restriction on the caller.
+
+        The centre must lie on neither line, and that is the check worth
+        having. Every join from a point *on* a line is the line itself, so a
+        centre on the source line carries the whole range to one point. It is
+        also the easy mistake to make in the two-perspectivity product, where
+        each centre belongs to the line the *other* step touches, and getting
+        it the wrong way round gives a figure that quietly means nothing.
+
+        Returns:
+            The perspectivity, as a one-step :class:`Projectivity`.
+        """
+        if len(args) != 3:
+            raise CommandError(
+                "Usage: (perspectivity <centre> <from-line> <to-line>)\n"
+                "  e.g. (perspectivity C L1 L2)\n"
+                "  The centre lies on neither line. It is a value — call\n"
+                "  it on a point of either line to get the corresponding\n"
+                "  point on the other."
+            )
+        centre = self._as_point(args[0])
+        source = self._as_line(args[1])
+        target = self._as_line(args[2])
+        if source is target:
+            raise CommandError(
+                "A perspectivity relates ranges on two distinct lines, and "
+                f"those are both {self._line_name(source)}."
+            )
+        on = self.scene.lines_through(centre)
+        for line, role in ((source, "projected from"), (target, "projected onto")):
+            if any(other is line for other in on):
+                raise CommandError(
+                    f"{self._point_name(centre)} lies on "
+                    f"{self._line_name(line)}, the line being {role}, so it "
+                    "is no centre of perspectivity for it: every join from a "
+                    "point on a line is that line again, and the whole range "
+                    "would go to the one point.\n"
+                    "  In the two-perspectivity product each centre lies on "
+                    "the line the other step touches, so to carry l to n by "
+                    "way of the axis m, project from the centre on n first."
+                )
+        return Projectivity([Perspectivity(centre, source, target)])
+
+    def _form_projectivity(self, args) -> Projectivity:
+        """``(projectivity <perspectivity> …)`` — their product.
+
+        Two perspectivities suffice to relate ranges on any two distinct
+        lines, and that product is the projectivity; the line the intermediate
+        range lies on is its **axis**, Coxeter's "intermediary line" (§1.6,
+        printed page 11). Given centres A on l and C on n, and the axis m::
+
+            (define phi (projectivity (perspectivity C l m)
+                                      (perspectivity A m n)))
+            (phi X)
+
+        carries a point X of the range on l to its corresponding point on n —
+        and A itself to C, which is the pair the two centres are. Mapping it
+        over a range gives the corresponding points all at once::
+
+            (map phi (points-on l))
+
+        Consecutive steps chain through the line they **share**, and that
+        shared line is the axis. Which way round each step was written does
+        not matter: a perspectivity is a correspondence between two ranges,
+        not a procedure run on one of them, so a step is turned to meet the
+        one before it rather than refused::
+
+            (projectivity (perspectivity P1 L2 L4)
+                          (perspectivity P2 L3 L2))
+
+        shares L2, so it is the chain L4 to L2 to L3, and reads back written
+        that way. A step written the way the chain already runs is left
+        alone, so the order it is written in still decides the direction
+        where there is a choice. A step sharing no line with the one before
+        it is refused: there is no range to carry across.
+
+        Returns:
+            The projectivity.
+        """
+        if not args:
+            raise CommandError(
+                "Usage: (projectivity <perspectivity> …)\n"
+                "  e.g. (projectivity (perspectivity C L1 L3)\n"
+                "                     (perspectivity A L3 L2))\n"
+                "  Steps chain through the line they share — L3 there, which\n"
+                "  is the axis. Call the result on a point."
+            )
+        pieces = []
+        for argument in args:
+            value = self._one(self._value(argument), "perspectivity")
+            if not isinstance(value, Projectivity):
+                raise CommandError(
+                    "A projectivity is a product of perspectivities, but that "
+                    f"is {self._describe(value)}. Write each step as "
+                    "(perspectivity <centre> <from-line> <to-line>)."
+                )
+            pieces.append(value)
+        return Projectivity(self._chained(pieces))
+
+    def _chained(self, pieces: list) -> list:
+        """The steps of several perspectivities, as one chain.
+
+        Each piece is turned, if it needs to be, so that it starts on the
+        line the one before it ends on. Turning one costs nothing and means
+        nothing: :meth:`Perspectivity.reversed` is the same centre with the
+        lines swapped, the same joins, the same correspondence read from the
+        other side.
+
+        A piece written the way the chain already runs is left alone, so
+        where both ways would join up — two steps relating the same pair of
+        lines — the order it was written in is the one that is taken. The
+        first piece is turned only when the second asks it to, and only when
+        leaving it alone would not have joined up at all.
+
+        Args:
+            pieces: The perspectivities, in the order they were written.
+
+        Returns:
+            The steps, in one order.
+
+        Raises:
+            CommandError: If two consecutive pieces share no line.
+        """
+        first = pieces[0]
+        if len(pieces) > 1 and not self._shares(first.target(), pieces[1]):
+            if self._shares(first.source(), pieces[1]):
+                first = first.reversed()
+        steps = list(first.steps)
+        for piece in pieces[1:]:
+            end = steps[-1].target
+            if piece.target() is end and piece.source() is not end:
+                piece = piece.reversed()
+            elif piece.source() is not end:
+                raise CommandError(
+                    f"That step relates {self._line_name(piece.source())} "
+                    f"and {self._line_name(piece.target())}, and the one "
+                    f"before it ends on {self._line_name(end)}, which is "
+                    "neither. Two perspectivities chain through the line "
+                    "they share, and that line is the axis — so each step "
+                    "must have a line in common with the one before it."
+                )
+            steps.extend(piece.steps)
+        return steps
+
+    @staticmethod
+    def _shares(line: LineItem, piece: Projectivity) -> bool:
+        """Whether a chain of perspectivities starts or ends on this line."""
+        return piece.source() is line or piece.target() is line
+
+    def _carry(self, projectivity: Projectivity, argument) -> PointItem:
+        """Carry a point through a projectivity, constructing as it goes.
+
+        Each step joins the centre to the point and takes where that join
+        crosses the step's target line. Both are real: the join is a line
+        bound to its ends and the image is a crossing, so the correspondence
+        holds when the figure is dragged. A join the figure already has is
+        reused rather than drawn over, which is what lets a projectivity be
+        mapped across a whole range without stacking lines on it.
+
+        A point on **either** of the two lines has a corresponding point:
+        the chain is run forwards for a point on the line it starts from,
+        and backwards for one on the line it ends on. See :meth:`_facing`.
+
+        Args:
+            projectivity: The chain to carry it through.
+            argument: The point to start from, which must lie on one of the
+                two lines the chain relates.
+
+        Returns:
+            The corresponding point, on the other line.
+        """
+        point = self._as_point(argument)
+        named = projectivity.name or "that projectivity"
+        for step in self._facing(projectivity, point, named):
+            self._step_still_there(step, named)
+            if step.centre.center() == point.center():
+                raise CommandError(
+                    f"{self._point_name(point)} is exactly where the centre "
+                    f"{self._point_name(step.centre)} is, so there is no join "
+                    "to project along."
+                )
+            join = self._join(step.centre, point)
+            image = self.scene.meet_of(join, step.target)
+            if image is None:
+                raise CommandError(
+                    f"{self._line_name(join)} and "
+                    f"{self._line_name(step.target)} do not cross anywhere on "
+                    "the canvas, so the corresponding point has nowhere to be "
+                    "marked. Either they are parallel, in which case they "
+                    "meet at a point at infinity — (point "
+                    f"{self._line_name(step.target)} infinity) surfaces it — "
+                    "or they cross outside the frame."
+                )
+            drift = _distance_to_line(image, step.target)
+            if drift > self.MEET_DRIFT:
+                raise CommandError(
+                    f"The crossing of {self._line_name(join)} and "
+                    f"{self._line_name(step.target)} has been fused with a "
+                    f"neighbouring one, {drift:.1f}px away: the canvas is "
+                    "treating crossings closer together than "
+                    f"{self.scene.crossing_tolerance():g}px as the one point, "
+                    "which is what makes three lines dragged to concur meet "
+                    "once rather than three times. Here it would answer with "
+                    f"a point that is not on {self._line_name(step.target)} "
+                    "at all, so it answers with nothing instead.\n"
+                    "  (canvas fuse-crossings false)   each crossing its own "
+                    "point unless the lines concur"
+                )
+            point = image
+        return point
+
+    def _facing(
+        self, projectivity: Projectivity, point: PointItem, named: str
+    ) -> list:
+        """Which way to run a projectivity for this point, as its steps.
+
+        A perspectivity is a correspondence, not a procedure: the join that
+        carries a point of one line to the other carries a point of the
+        other back. So a point on either end line has a corresponding point,
+        and the direction is read off the point rather than asked for.
+
+        Which way the chain was written decides only one case — a point on
+        **both** end lines, which is where they cross. For a single
+        perspectivity there is nothing to decide: the crossing corresponds
+        to itself either way. For a longer chain the two readings differ,
+        and the order the product was written in wins; the other reading is
+        had by writing the product the other way round.
+
+        Args:
+            projectivity: The chain about to be run.
+            point: The point to carry.
+            named: What to call the projectivity in a message.
+
+        Returns:
+            Its steps, in the order to apply them.
+        """
+        on = self.scene.lines_through(point)
+        if any(line is projectivity.source() for line in on):
+            return projectivity.steps
+        if any(line is projectivity.target() for line in on):
+            return projectivity.reversed().steps
+        raise CommandError(
+            f"{self._point_name(point)} is on neither "
+            f"{self._line_name(projectivity.source())} nor "
+            f"{self._line_name(projectivity.target())}, the two lines "
+            f"{named} relates, so it has no corresponding point under it. "
+            "The figure has to say the point is on one of them — a crossing "
+            "on it, or a point made with (point "
+            f"{self._line_name(projectivity.source())} <fraction>) — rather "
+            "than merely looking as though it is."
+        )
+
+    def _step_still_there(self, step: Perspectivity, named: str) -> None:
+        """Refuse a step whose centre or lines have left the canvas.
+
+        A name outlives what it was built from, so a projectivity can be held
+        after its axis is deleted. Saying which part went beats an error from
+        inside Qt.
+
+        Args:
+            step: The perspectivity about to be applied.
+            named: What to call the projectivity in the message.
+        """
+        for item, role in (
+            (step.centre, "a centre"),
+            (step.source, "a line it projects from"),
+            (step.target, "a line it projects onto"),
+        ):
+            if not _on_canvas(item):
+                raise CommandError(
+                    f"{named} can't be used: {role} is no longer on the "
+                    "canvas."
+                )
+
     # -- Enumerators -------------------------------------------------------
 
     #: Most sides one (join …) will draw before refusing. Joining n points
@@ -1113,6 +1852,13 @@ class CommandInterpreter:
 
     #: Most times (repeat …) will run a form.
     REPEAT_LIMIT = 100
+
+    #: How far off its line a constructed point may sit before a step is
+    #: refused, in scene pixels. A crossing taken from the figure is exact,
+    #: so anything measurable here means the canvas has fused this crossing
+    #: with a neighbouring one — see :meth:`_carry`. Half a pixel is far
+    #: below anything visible and far above floating-point noise.
+    MEET_DRIFT = 0.5
 
     def _form_points(self, args) -> list:
         """``(points)`` — every point on the canvas, as a list."""
@@ -1176,12 +1922,86 @@ class CommandInterpreter:
             if len(args) > 1
             else list(self._points())
         )
-        through = self.scene.lines_through
         return [
             point
             for point in candidates
-            if any(other is line for other in through(point)) == on
+            if self._lies_on(point, line) == on
         ]
+
+    def _lies_on(self, point: PointItem, line: LineItem) -> bool:
+        """Whether the figure records this point as lying on this line.
+
+        The one test behind ``(points-on …)``, ``(points-off …)`` and
+        ``(points-between …)``, so a point counts as on a line in the same
+        sense wherever the question is asked. It is a question about the
+        figure's relations, not about where things happen to sit — see
+        :meth:`~prism.canvas.scene.CanvasScene.lines_through`.
+
+        Args:
+            point: The point.
+            line: The line.
+
+        Returns:
+            Whether the point lies on it.
+        """
+        return any(other is line for other in self.scene.lines_through(point))
+
+    def _form_points_between(self, args) -> list:
+        """``(points-between L1 P1 P2)`` — the points of L1 between those two.
+
+        The range on a segment, read off it. What
+        :meth:`_form_add_range` puts there comes back from here, in the same
+        order, and a segment already named is asked the same question the
+        short way::
+
+            (define s (segment-on L1 P1 P2))
+            (add-range s 10)        places ten
+            (points-between s)      gives those ten back
+
+        The ends are **not** in the list, which is what *between* says, and
+        is the rule ``(add-range …)`` places by. For every point on the line,
+        ends included, that is ``(points-on L1)``.
+
+        A point has to lie on the line in the figure's sense — the test
+        :meth:`_form_points_on` applies, by way of :meth:`_lies_on` — and to
+        be strictly between the ends along it. One beyond an end is on the
+        line and not between them, so what comes back is the segment's own
+        range and nothing else.
+
+        Args:
+            args: A segment, or a line and two of its points.
+
+        Returns:
+            The points, in order from the end named first, so they compose:
+                ``(join (points-between s))``, ``(pairs phi (points-between
+                s))``.
+        """
+        segment = self._segment_named_by(args, _POINTS_BETWEEN_USAGE)
+        line = segment.line
+        at = [
+            self.scene.fraction_along_line(line, end.center())
+            for end in segment.ends()
+        ]
+        if any(fraction is None for fraction in at):
+            raise CommandError(
+                f"{self._line_name(line)} doesn't cross the canvas, so there "
+                "is no span along it to measure places in."
+            )
+        start, stop = at
+        low, high = min(start, stop), max(start, stop)
+        # The ends need no excluding by name: their own fractions are the
+        # bounds, and anything stacked on one shares them, so a strict
+        # comparison leaves out the ends and their doubles alike.
+        found = [
+            (self.scene.fraction_along_line(line, point.center()), point)
+            for point in self._points()
+            if self._lies_on(point, line)
+        ]
+        found = [pair for pair in found if low < pair[0] < high]
+        # Stable, so two points in the same place stay in the order the
+        # canvas made them; from the end named first, as (add-range …) steps.
+        found.sort(key=lambda pair: pair[0], reverse=start > stop)
+        return [point for _, point in found]
 
     def _form_join(self, args) -> list:
         """``(join <points>)`` — a line between every pair of them.
@@ -1368,10 +2188,18 @@ class CommandInterpreter:
         return [value]
 
     def _flatten(self, args, kind, noun: str) -> list:
-        """Every element across the arguments, checked to be of one kind."""
+        """Every element across the arguments, checked to be of one kind.
+
+        A pair opens into its two, so a list of them — what ``(pairs …)``
+        gives — feeds every form that takes elements without that form
+        having to know what a pair is. This is the **only** place that
+        opens one: no form can be handed a bare pair, since the only thing
+        that makes pairs makes a list of them, so :meth:`_as_list` knowing
+        about pairs as well would be a second mechanism for one rule.
+        """
         found = []
         for argument in args:
-            for item in self._as_list(argument):
+            for item in self._opened(self._as_list(argument)):
                 if not isinstance(item, kind):
                     raise CommandError(
                         f"Expected a {noun}, got {self._element_name(item)}."
@@ -1379,6 +2207,21 @@ class CommandInterpreter:
                 if not any(other is item for other in found):
                     found.append(item)
         return found
+
+    @staticmethod
+    def _opened(items: list) -> list:
+        """The items, with any pair replaced by the two things in it.
+
+        Args:
+            items: Values, some of which may be pairs.
+
+        Returns:
+            The items, one level flatter.
+        """
+        opened = []
+        for item in items:
+            opened.extend(item.both() if isinstance(item, Pair) else [item])
+        return opened
 
     def _form_rm(self, args) -> str:
         if len(args) != 1:
@@ -1550,7 +2393,7 @@ class CommandInterpreter:
     #: Canvas properties ``(canvas …)`` can read, and which of them it can
     #: set. The style is listed but not set here: it has its own form, and
     #: one setting with two spellings is a question of which is stale.
-    CANVAS_PROPERTIES = ("auto-intersect", "style")
+    CANVAS_PROPERTIES = ("auto-intersect", "fuse-crossings", "style")
 
     def _form_canvas(self, args) -> str:
         """``(canvas auto-intersect false)`` — a property of the canvas itself.
@@ -1585,6 +2428,8 @@ class CommandInterpreter:
                 "script and applies it. (canvas) reports it."
             )
         wanted = self._as_flag(args[1])
+        if name == "fuse-crossings":
+            return self._set_fuse_crossings(wanted)
         if not self.scene.set_auto_intersect(wanted):
             return f"auto-intersect was already {self._flag_text(wanted)}."
         self.scene.commit_undo()
@@ -1596,6 +2441,32 @@ class CommandInterpreter:
             "auto-intersect false — only the crossings you ask for are "
             "marked. (point <line> <line>) marks one; the rest were cleared, "
             "except any you had labelled, hidden, built on or asked for."
+        )
+
+    def _set_fuse_crossings(self, wanted: bool) -> str:
+        """Set ``fuse-crossings``, and say what it has become.
+
+        Args:
+            wanted: Whether crossings near each other are the one point.
+
+        Returns:
+            What changed, in words.
+        """
+        if not self.scene.set_fuse_crossings(wanted):
+            return f"fuse-crossings was already {self._flag_text(wanted)}."
+        self.scene.commit_undo()
+        if wanted:
+            return (
+                f"fuse-crossings true — crossings within "
+                f"{self.scene.snap_radius():g}px of each other are the one "
+                "point again."
+            )
+        return (
+            "fuse-crossings false — lines meet at one point only where they "
+            "actually concur. Crossings that merely come close are now "
+            "separate points, which is what a range carried through a "
+            "projectivity needs: its images bunch up, and that bunching is "
+            "the thing being shown."
         )
 
     def _form_canvas_moved(self, args) -> str:
@@ -1628,6 +2499,8 @@ class CommandInterpreter:
         """
         if name == "auto-intersect":
             return self._flag_text(self.scene.auto_intersect())
+        if name == "fuse-crossings":
+            return self._flag_text(self.scene.fuse_crossings())
         path = self.scene.style_path()
         return path if path else "(none)"
 
@@ -1807,9 +2680,24 @@ class CommandInterpreter:
 
         ``(segment L1 -full)`` puts the whole line back, which is the one
         thing the ``-full`` flag is for.
+
+        A segment named with :meth:`_form_segment_on` can be handed over
+        whole — ``(segment s)`` — which is the same cut said the short way.
         """
         if not args:
             raise CommandError(_SEGMENT_USAGE)
+        if len(args) == 1:
+            # The one-argument form is a segment or nothing: a bare line has
+            # no part named yet. Coerced from the value already in hand, so
+            # a creating form passed here runs once rather than twice.
+            segment = self._value(args[0])
+            if not isinstance(segment, Segment):
+                raise CommandError(_SEGMENT_USAGE)
+            self._segment_still_there(segment)
+            self.scene.segment_between(
+                segment.line, segment.start, segment.end
+            )
+            return segment.line
         line = self._as_line(args[0])
         if len(args) == 2:
             flag = self._value(args[1])
@@ -1835,6 +2723,216 @@ class CommandInterpreter:
                 )
         self.scene.segment_between(line, points[0], points[1])
         return line
+
+    def _form_segment_on(self, args) -> "Segment":
+        """``(segment-on L1 P1 P2)`` — the part of L1 between two of its points.
+
+        A **value**, where :meth:`_form_segment` is a drawing: the canvas is
+        not touched, and what comes back can be named, measured along, and
+        handed to the forms that take a segment::
+
+            (define s (segment-on L1 P1 P2))
+            (add-range s 10)    ten points evenly spaced along it
+            (segment s)         now draw only that part of L1
+
+        The same words in the same order as ``(segment L1 P1 P2)``, because
+        it names the same part of the same line; the ``-on`` is what says it
+        is the part rather than the drawing of it.
+
+        Both ends must be on the line, which is the check worth having: a
+        point merely near it bounds nothing, and the fraction measured to it
+        would be measured to its shadow on the line instead.
+
+        A segment handed over whole — ``(segment-on s)`` — is that segment,
+        as ``(segment s)`` is that cut: the forms taking a segment all read
+        their arguments the same way, by :meth:`_segment_named_by`.
+
+        Returns:
+            The segment.
+        """
+        return self._segment_named_by(args, _SEGMENT_ON_USAGE)
+
+    def _segment_of(self, line, start, end) -> "Segment":
+        """A segment of a line, with both ends checked to be on it.
+
+        One point named as both ends needs no check: :meth:`_flatten` keeps
+        each element once, so ``(segment-on L1 P1 P1)`` arrives as a single
+        point and is turned away for being one rather than two. Two
+        *distinct* points in the same place do make a segment — a legitimate
+        thing to name — and it is ranging along it that is impossible, which
+        :meth:`_form_add_range` says at the point it matters.
+
+        Args:
+            line: The line it lies on.
+            start: The point it runs from.
+            end: The point it runs to.
+
+        Returns:
+            The segment.
+        """
+        for point in (start, end):
+            if not line.passes_through(point):
+                raise CommandError(
+                    f"{self._point_name(point)} isn't on "
+                    f"{self._line_name(line)}, so there is no part of the "
+                    "line it could bound. Put it on the line first — "
+                    f"(point {self._line_name(line)} <fraction>) places one "
+                    "there, and a crossing is already on both its lines."
+                )
+        return Segment(line, start, end)
+
+    def _segment_named_by(self, args, usage: str) -> "Segment":
+        """The segment an argument list names.
+
+        One argument is a segment already — or a line drawn as one, which is
+        the same thing said by the canvas. Two or more name a line and the
+        two points that bound the part. Shared, so that every form taking a
+        segment takes it in both of those ways, each with its own usage line
+        when the arguments will not read.
+
+        Args:
+            args: The arguments, unevaluated.
+            usage: What to say when they cannot be read.
+
+        Returns:
+            The segment.
+        """
+        if not args:
+            raise CommandError(usage)
+        if len(args) == 1:
+            return self._as_segment(args[0])
+        line = self._as_line(args[0])
+        points = self._flatten(args[1:], PointItem, "point")
+        if len(points) != 2:
+            raise CommandError(
+                f"A segment runs between two points, and that gave "
+                f"{_count(len(points), 'point')}.\n" + usage
+            )
+        return self._segment_of(line, points[0], points[1])
+
+    #: Most points one (add-range …) will place. Past this a range is a
+    #: stripe rather than points you could name one of.
+    ADD_RANGE_LIMIT = 200
+
+    def _form_add_range(self, args) -> list:
+        """``(add-range <segment> 10)`` — points evenly spaced along a segment.
+
+        A range of points, in Coxeter's sense, written down::
+
+            (add-range (segment-on L1 P1 P2) 10)
+            (add-range s 10)                      a segment already named
+
+        The points go **between** the ends, not on them: the ends are already
+        points, and a second point on top of one would be a duplicate nothing
+        points at. So *n* points cut the segment into *n+1* equal steps, and
+        the whole range — the two ends and the *n* between them — comes out
+        evenly spaced.
+
+        "Evenly" is along the line, which is as far as it goes: equal spacing
+        is not a projective property, and nothing here claims it is. What the
+        form gives is the even division ``(point <line> <fraction>)`` already
+        measures in, done in one command instead of ten.
+
+        Each point is anchored to the line, exactly as ``(point <line>
+        <fraction>)`` leaves it, so it slides along the line and the figure
+        knows it is on it. They are placed in one action: one undo step, and
+        one sweep for crossings at the end rather than one per point.
+
+        Args:
+            args: The segment, and how many points to place along it.
+
+        Returns:
+            The new points, in order from the end the segment was named
+                from, so they compose — ``(join (add-range s 3))``.
+        """
+        if len(args) != 2:
+            raise CommandError(_ADD_RANGE_USAGE)
+        segment = self._as_segment(args[0])
+        count = self._as_count(args[1], "points", self.ADD_RANGE_LIMIT)
+        line = segment.line
+        at = [
+            self.scene.fraction_along_line(line, end.center())
+            for end in segment.ends()
+        ]
+        if any(fraction is None for fraction in at):
+            raise CommandError(
+                f"{self._line_name(line)} doesn't cross the canvas, so there "
+                "is no span along it to space points out in."
+            )
+        start, stop = at
+        if start == stop:
+            raise CommandError(
+                f"{self._point_name(segment.start)} and "
+                f"{self._point_name(segment.end)} are in the same place on "
+                f"{self._line_name(line)}, so there is nothing between them "
+                "to space points out in."
+            )
+        step = (stop - start) / (count + 1)
+        # The fractions are already known to mean places, having just been
+        # measured, so add_points_along cannot come back short of them.
+        return self.scene.add_points_along(
+            line, [start + index * step for index in range(1, count + 1)]
+        )
+
+    def _as_segment(self, argument) -> "Segment":
+        """An argument as a segment: one already named, or a line drawn as one.
+
+        A line whose drawing has been cut down by :meth:`_form_segment`
+        remembers its two ends, so it *is* a segment and reads as one here.
+        A line drawn whole is not, and says so rather than picking a part of
+        it to mean.
+
+        Args:
+            argument: A segment, or a line drawn as a segment.
+
+        Returns:
+            The segment.
+        """
+        value = self._one(self._value(argument), "segment")
+        if isinstance(value, str):
+            # Resolved from the value in hand rather than by evaluating the
+            # argument again, so nothing nested here runs twice.
+            value = self.resolve_element(value)
+        if isinstance(value, Segment):
+            self._segment_still_there(value)
+            return value
+        if isinstance(value, LineItem):
+            ends = value.segment_ends()
+            if ends is None:
+                raise CommandError(
+                    f"{self._line_name(value)} is drawn whole, so no one "
+                    "part of it is the segment. Name the two ends — "
+                    f"(segment-on {self._line_name(value)} <point> <point>) "
+                    "— or cut the drawing down to them first with (segment "
+                    f"{self._line_name(value)} <point> <point>)."
+                )
+            return self._segment_of(value, ends[0], ends[1])
+        raise CommandError(
+            f"Expected a segment, got {self._describe(value)}.\n"
+            + _SEGMENT_ON_USAGE
+        )
+
+    def _segment_still_there(self, segment: "Segment") -> None:
+        """Refuse a segment whose line or ends have left the canvas.
+
+        A name outlives what it was built from, so a segment can be held
+        after an end is deleted. Saying which part went beats an error from
+        inside Qt.
+
+        Args:
+            segment: The segment about to be used.
+        """
+        named = segment.name or "that segment"
+        for item, role in (
+            (segment.line, "the line it lies on"),
+            (segment.start, "the point it runs from"),
+            (segment.end, "the point it runs to"),
+        ):
+            if not _on_canvas(item):
+                raise CommandError(
+                    f"{named} can't be used: {role} is no longer on the "
+                    "canvas."
+                )
 
     def _form_list(self, args) -> list:
         """``(list P1 P2 L1)`` — gather elements, or numbers, into a list."""
@@ -1891,7 +2989,7 @@ class CommandInterpreter:
         if parse_fraction(name) is not None:
             raise CommandError(f"{name!r} is a number, not a name.")
         value = self._value(args[1])
-        if isinstance(value, Lambda):
+        if isinstance(value, (Lambda, Projectivity, Segment)):
             value.name = name
         elif isinstance(value, str):
             # A number is a value like any other now that (list …) and
@@ -1978,6 +3076,15 @@ class CommandInterpreter:
         if isinstance(callee, str) and callee.lower() in self._forms:
             # (map hide …) — any one-argument form can be mapped too.
             return self._forms[callee.lower()](list(args))
+        if isinstance(callee, Projectivity):
+            if len(args) != 1:
+                raise CommandError(
+                    f"{callee.name or named} takes one point — one on "
+                    f"{self._line_name(callee.source())} or on "
+                    f"{self._line_name(callee.target())}, to carry across to "
+                    "the other."
+                )
+            return self._carry(callee, args[0])
         if not isinstance(callee, Lambda):
             raise CommandError(
                 f"{named} isn't a function, so it can't be called — it is "
@@ -2050,6 +3157,66 @@ class CommandInterpreter:
             return "\n".join(gathered)
         return gathered
 
+    def _form_pairs(self, args) -> list:
+        """``(pairs phi <points>)`` — each one beside what the function gives it.
+
+        :meth:`_form_map` keeps the answers and drops the questions, which is
+        what you want when the answers are the drawing. A correspondence is
+        the other case: the whole content of a projectivity is *which* point
+        goes to which, and reading that off two separate lists is work the
+        console should be doing::
+
+            (define r (points-on L1))
+            (pairs phi r)
+            ((P2 P5) (P3 P6) (P4 P7))
+
+        Pairs are values, not lists of two, so the result is as flat as every
+        other list here (see :class:`Pair`). Each pair reads as its two
+        elements where elements are wanted, which is what lets the joins be
+        drawn without a form that knows about pairs::
+
+            (map join (pairs phi r))   the join of each point to its image
+
+        The function is called once per element, left to right, so anything
+        it draws is drawn in that order and the pairs come back in it too.
+
+        Args:
+            args: The function, and the list to call it on.
+
+        Returns:
+            One :class:`Pair` per element.
+        """
+        if len(args) != 2:
+            raise CommandError(_PAIRS_USAGE)
+        callee = self._value(args[0])
+        if isinstance(callee, list):
+            raise CommandError(
+                "(pairs …) takes a function, not a list — it is (map …) "
+                "keeping each question beside its answer.\n" + _PAIRS_USAGE
+            )
+        items = self._as_list(args[1])
+        if not items:
+            raise CommandError(
+                "That list is empty, so there is nothing to pair."
+            )
+        named = self._describe(callee)
+        gathered = []
+        for item in items:
+            answer = self._apply(callee, [item], named)
+            if isinstance(answer, list):
+                raise CommandError(
+                    f"{named} gave {_count(len(answer), 'thing')} for "
+                    f"{self._describe(item)}, and a pair holds one. Use "
+                    "(map …) where a call answers with several."
+                )
+            if answer is None:
+                raise CommandError(
+                    f"{named} gave nothing for {self._describe(item)}, so "
+                    "there is no pair to make."
+                )
+            gathered.append(Pair(item, answer))
+        return gathered
+
     def _form_ls(self, args) -> str:
         show_points = show_lines = True
         if args:
@@ -2083,6 +3250,12 @@ class CommandInterpreter:
             return value
         if isinstance(value, Lambda):
             return value.described()
+        if isinstance(value, Projectivity):
+            return value.described(self._element_name)
+        if isinstance(value, Segment):
+            return value.described(self._element_name)
+        if isinstance(value, Pair):
+            return value.described(self._element_name)
         if isinstance(value, float):
             return _number_text(value)
         if isinstance(value, PointItem):
@@ -2101,6 +3274,12 @@ class CommandInterpreter:
             return self._line_name(item)
         if isinstance(item, Lambda):
             return item.name or item.described()
+        if isinstance(item, Projectivity):
+            return item.name or item.described(self._element_name)
+        if isinstance(item, Segment):
+            return item.name or item.described(self._element_name)
+        if isinstance(item, Pair):
+            return item.described(self._element_name)
         return str(item)
 
     def _point_name(self, point) -> str:
@@ -2179,6 +3358,39 @@ _SEGMENT_USAGE = (
     "  e.g. (segment L1 P2 P3), or (segment L1 (meets L1 (list L2 L3)))"
 )
 
+#: Shown whenever (pairs ...) can't read its arguments.
+_PAIRS_USAGE = (
+    "Usage: (pairs <function> <list>)  each element beside what the\n"
+    "                                  function gives for it\n"
+    "  e.g. (pairs phi (points-on L1)) - the correspondence, read off"
+)
+
+#: Shown whenever (segment-on ...) can't read its arguments. It names the
+#: drawing form too, since the two differ by that one word.
+_SEGMENT_ON_USAGE = (
+    "Usage: (segment-on <line> <point> <point>)  the part between them,\n"
+    "                                            as a value\n"
+    "  e.g. (define s (segment-on L1 P1 P2)), then (add-range s 10)\n"
+    "  To draw only that part, (segment <line> <point> <point>)."
+)
+
+#: Shown whenever (points-between ...) can't read its arguments.
+_POINTS_BETWEEN_USAGE = (
+    "Usage: (points-between <line> <point> <point>)  the points of the\n"
+    "                                                line between those two\n"
+    "   or: (points-between <segment>)               a segment already named\n"
+    "  e.g. (points-between L1 P1 P2) - the range on it, read off\n"
+    "  For every point on the line, ends included, (points-on <line>)."
+)
+
+#: Shown whenever (add-range ...) can't read its arguments.
+_ADD_RANGE_USAGE = (
+    "Usage: (add-range <segment> <count>)  count points evenly spaced\n"
+    "                                      between the segment's ends\n"
+    "  e.g. (add-range (segment-on L1 P1 P2) 10)\n"
+    "  A line already drawn as a segment counts as one: (add-range L1 10)."
+)
+
 #: Shown whenever (label ...) is called with arguments it can't read.
 _LABEL_USAGE = (
     "Usage: (label <element> <text>)   name a point or line\n"
@@ -2214,7 +3426,10 @@ _CANVAS_USAGE = (
     "   or: (canvas <property>)           report one\n"
     "   or: (canvas)                      list them all\n"
     "  auto-intersect  true/false — whether a point is kept wherever\n"
-    "                  lines cross; false marks only the ones you ask for"
+    "                  lines cross; false marks only the ones you ask for\n"
+    "  fuse-crossings  true/false — whether crossings near each other are\n"
+    "                  the one point; false keeps them apart unless the\n"
+    "                  lines actually concur"
 )
 
 _STYLE_USAGE = (
@@ -2225,6 +3440,32 @@ _STYLE_USAGE = (
     "   or: (style -reapply)     run it again now\n"
     "   or: (style -none)        stop taking a default look from it"
 )
+
+
+def _distance_to_line(point: PointItem, line: LineItem) -> float:
+    """How far a point sits from a line, in scene pixels.
+
+    Measured against the line's whole extent, not the drawn part: the
+    question is whether the point is *on* the line, which does not depend on
+    how much of it is shown.
+
+    Args:
+        point: The point to measure.
+        line: The line to measure to.
+
+    Returns:
+        The perpendicular distance, or 0.0 for a line too short to have a
+        direction — which has no distance to speak of.
+    """
+    extent = line.unbounded_line()
+    dx = extent.x2() - extent.x1()
+    dy = extent.y2() - extent.y1()
+    length = (dx * dx + dy * dy) ** 0.5
+    if length == 0:
+        return 0.0
+    here = point.center()
+    across = dx * (extent.y1() - here.y()) - (extent.x1() - here.x()) * dy
+    return abs(across) / length
 
 
 def _on_canvas(item) -> bool:

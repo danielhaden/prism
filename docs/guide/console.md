@@ -331,6 +331,57 @@ sweep leaves it alone.
     either way — with `auto-intersect` off it marks it at the same moment,
     which is the only difference.
 
+#### `fuse-crossings`
+
+Whether crossings **near each other** count as the one point. True by default,
+which is what makes three lines dragged until they look concurrent meet once
+rather than three times.
+
+The distance is the snap distance — a distance **on screen**. So it is a
+distance on the canvas that changes with the zoom, and with it how many points
+the figure has: zoom out far enough and crossings that were distinct become
+one.
+
+```
+(canvas fuse-crossings false)
+```
+
+Set it false and lines meet at one point only where they **actually** concur.
+Crossings that merely come close stay apart.
+
+Concurrence survives this, whether it is built or proved. Measured across
+cevians through a shared point, the diagonal triangle of a complete
+quadrangle, and a pencil of twelve, the three crossings of a concurrent triple
+agree to about 10<sup>-12</sup> of a pixel — a theorem's concurrence comes out
+of the same arithmetic as a construction's. The tolerance left is a millionth
+of a pixel: a million times that error, and far below anything you could see.
+
+Two things change, and both are the same fault seen from different sides:
+
+```
+(add point 0.504167 0.504167)      # a stray point, 7px off
+(add horizon 1/2)
+(add vertical 1/2)
+(point L1 L2)
+```
+
+Fused, that reports **`L1 and L2 don't meet on the canvas`** — the stray point
+stood in for the crossing and swallowed it. Unfused, the crossing is its own
+point, which it is.
+
+!!! tip "Carrying a range across"
+    This is what a projectivity needs. The images of an evenly spaced range
+    bunch up towards a limit — which is the whole content of the subject, and
+    is precisely what fusing destroys: sixteen points of a range can come back
+    with four images between them, all silently wrong, since a projectivity is
+    one-to-one. Turn it off before
+    [`(map phi r)`](projectivities.md#carrying-a-whole-range-across).
+
+    `(canvas auto-intersect false)` goes well with it. Each step of the chain
+    draws a join and every join crosses every line, so carrying a range of
+    twelve across leaves a figure of 190 points — 40 with auto-intersect off,
+    and the twelve images are the same either way.
+
 ### `(style "<script>")`
 
 Take the canvas's **default look** from a script of `(format …)` commands.
@@ -707,6 +758,157 @@ vice versa: a line is cut down one way or the other, never both.
 `-full` puts the whole line back, and is what the canvas's **Show Full Line**
 writes. Deleting either bounding point does the same thing.
 
+A segment you have **named** can be handed over whole, which is the same cut
+said the short way:
+
+```
+(define s (segment-on L1 P1 P2))
+(segment s)                     # draw only that part of L1
+```
+
+### `(segment-on <line> <point> <point>)`
+
+The same part of the same line, as a **value**. Nothing is drawn.
+
+```
+(segment-on L1 P1 P2)                 # by id
+(segment-on L1 A B)                   # by label
+(define s (segment-on L1 A B))        # named, to use more than once
+```
+
+`(segment L1 A B)` *draws* the part between A and B; `(segment-on L1 A B)` *is*
+that part. The words are the same in the same order, because they name the same
+thing; the `-on` is what says it is the part rather than the drawing of it.
+
+The two **points** are kept, not where they are, so a segment follows its ends
+as they move — slide A along L1 and the segment is the shorter one it now
+bounds. Both ends have to be on the line, by the same test
+[`(segment …)`](#segment-line-point-point) uses: a point merely near the line
+bounds nothing, and a fraction measured to it would be measured to its shadow
+on the line instead.
+
+A name outlives what it holds. Delete an end and the segment says which part
+went, when you come to use it:
+
+```
+> (add-range s 10)
+s can't be used: the point it runs to is no longer on the canvas.
+```
+
+### `(add-range <segment> <count>)`
+
+Put points along a segment, evenly spaced.
+
+```
+(add-range (segment-on L1 A B) 10)    # ten points between A and B
+(add-range s 10)                      # a segment already named
+(add-range L1 10)                     # a line already drawn as a segment
+```
+
+The points go **between** the ends, not on them. The ends are already points,
+and a second point stacked on one would be a duplicate nothing points at — so
+*n* points cut the segment into *n+1* equal steps, and the whole range, the two
+ends and the *n* between them, comes out evenly spaced.
+
+```
+> (point L1 1/6)
+P1  (-400.0, 0.0)  [on-line]
+> (point L1 5/6)
+P2  (400.0, 0.0)  [on-line]
+> (add-range (segment-on L1 P1 P2) 10)
+(P3 P4 P5 P6 P7 P8 P9 P10 P11 P12)
+```
+
+They come back in order from the end the segment was named from, so naming the
+ends the other way round gives them back the other way round. Each one is
+anchored to the line, exactly as [`(point <line>
+<fraction>)`](#point-line-fraction) leaves it — it slides along the line when
+dragged, and the figure knows it is on the line, so `(points-on L1)` finds it.
+
+The whole range is **one action**: one ++ctrl+z++ takes it back, and the canvas
+is swept for crossings once at the end rather than once per point.
+
+Being a list, it feeds straight into anything that takes one:
+
+```
+(format (add-range s 10) 4 crimson)   # the new points, all at once
+(join (add-range s 3))                # and every line between them
+```
+
+!!! note "Evenly spaced, along the line"
+    Equal spacing is not a projective property: a projectivity carries this
+    range to one that is not evenly spaced, which is rather the point of the
+    subject. What `(add-range …)` gives is the even division
+    `(point <line> <fraction>)` already measures in, done in one command
+    instead of ten — a ruler to carry across, not a claim about the geometry.
+
+A line drawn whole is not a segment and says so, rather than picking a part of
+it to mean:
+
+```
+> (add-range L1 10)
+L1 is drawn whole, so no one part of it is the segment. Name the two ends —
+(segment-on L1 <point> <point>) — or cut the drawing down to them first with
+(segment L1 <point> <point>).
+```
+
+### `(points-between <line> <point> <point>)`
+
+The points of a line between two of its points — the range on that segment,
+read off it.
+
+```
+(points-between L1 A B)               # the line and the two ends
+(points-between s)                    # a segment already named
+(points-between (segment-on L1 A B))  # or named in passing
+```
+
+It is the companion to [`(add-range …)`](#add-range-segment-count): what that
+puts along a segment, this gives back, in the same order.
+
+```
+> (define s (segment-on L1 P1 P2))
+s = (segment-on L1 P1 P2)
+> (add-range s 4)
+(P3 P4 P5 P6)
+> (points-between s)
+(P3 P4 P5 P6)
+```
+
+But it is a question about the figure, not a memory of that command: anything
+else that arrived between the ends is in the list too — a crossing, a point you
+placed, a point you dragged there — and a point that has left is not.
+
+The **ends are not in it**, which is what *between* says, and is the rule
+`(add-range …)` places by. For every point on the line, ends included, ask
+[`(points-on L1)`](#enumerators-building-without-naming-every-step).
+
+They come back in order from the end named first, so naming the ends the other
+way round gives them back the other way round — the same as `(add-range …)`, so
+the two orders agree:
+
+```
+(points-between L1 A B)      # (P3 P4 P5 P6)
+(points-between L1 B A)      # (P6 P5 P4 P3)
+```
+
+A point has to lie on the line in the figure's sense — the same test
+`(points-on …)` applies, and the same
+[warning](#enumerators-building-without-naming-every-step) goes with it: a point
+that merely sits on the line with no relation recorded is not on it. And it has
+to be **strictly between** the ends: a point beyond one of them is on the line
+and not between them, so what you get is the segment's own range and nothing
+else.
+
+Being a list, it feeds whatever takes one — which is the use of it, since the
+range is usually what you want to carry across:
+
+```
+(pairs phi (points-between s))     # the correspondence on just this part
+(format (points-between s) 4 crimson)
+(map hide (points-between s))
+```
+
 ### `(rm <element>)`
 
 Remove a point or a line from the canvas.
@@ -952,6 +1154,48 @@ argument:
 (map hide (points-on L1))
 ```
 
+### `(pairs <function> <list>)`
+
+The same calls [`(map …)`](#map-function-list) makes, but each element is kept
+beside its answer.
+
+```
+(define r (points-on L1))
+(pairs phi r)
+```
+
+```
+> (pairs phi r)
+((P2 P7) (P3 P8) (P4 P9) (P5 P10) (P6 P11))
+```
+
+`(map …)` keeps the answers and drops the questions, which is what you want
+when the answers are the drawing. A **correspondence** is the other case: the
+whole content of a projectivity is *which* point goes to which, and reading
+that off two separate lists is work the console should be doing.
+
+Pairs are values, not lists of two, so the result is as flat as every other
+list here — which is the only way it could be, since
+[`(list …)`](#list-item) flattens. Each pair opens into its two elements
+wherever elements are wanted, so the forms that take points take pairs of them
+without knowing what a pair is:
+
+```
+(map join (pairs phi r))      # the join of each point to its image
+(format (pairs phi r) 4 red)  # both halves of every pair
+```
+
+For a **perspectivity** those joins are the pencil through the centre, every
+one of them — which is as direct a check on the figure as you will get.
+
+The function is called once per element, left to right, so anything it draws
+is drawn in that order and the pairs come back in it too. It has to answer
+with one thing per element: a function drawing several lines per point has no
+pair to make, and is sent to `(map …)` instead.
+
+A name holding pairs outlives them the way any name does — delete half of one
+and that pair goes from the list, since half a correspondence is not one.
+
 ### `(help)`
 
 List the available commands.
@@ -969,6 +1213,7 @@ let you talk about the canvas instead.
 | `(lines-through <point>)` | the lines that point lies on |
 | `(points-on <line> [<points>])` | of those, the ones on the line |
 | `(points-off <line> [<points>])` | of those, the ones that aren't |
+| [`(points-between <line> <p> <p>)`](#points-between-line-point-point) | those between two of its points |
 | `(join <points>)` | a line between every pair of them |
 | `(diff <list> <list>)` | what is in the first but not the second |
 | `(intersect <list> <list>)` | what is in both |
@@ -1054,6 +1299,11 @@ none they take the whole canvas:
 (points-on L1)               # every point on the horizon
 (join (points-off L1 (points)))
 ```
+
+[`(points-between …)`](#points-between-line-point-point) asks the same question
+of a *part* of the line: the points on it, cut down to those between two of
+them. It takes a segment rather than a list, since which part is being asked
+about is exactly what two points say.
 
 !!! warning "They report relations, not geometry"
     A line counts as through a point when the figure **says** so: the point is
@@ -1198,11 +1448,41 @@ and the numbers are drawn smaller than the text so they stay out of the way.
 The number of the line the cursor is on is **bold and darker**, so you can see
 where you are without hunting for the caret.
 
+**Parentheses are coloured by depth.** The outermost pair of a form is blue,
+the next amber, then violet, teal and plum, and a pair always shares its
+colour — so the bracket that closes a form can be found by eye rather than by
+counting. The colours cycle after five, which a script is unlikely to reach.
+
+When the cursor is **at** a parenthesis — just past it, or on it — that one and
+the one answering it are drawn with a band behind them. Typing a `)` shows you
+immediately which form you just closed.
+
+A `)` that closes nothing is drawn **red, on pink**, where it stands. The
+script would not run, and the editor is a better place to learn that than the
+console afterwards. The same marking appears while a form is half-typed, which
+is simply the truth about the text so far.
+
+Remarks and quoted text are left alone, exactly as the reader leaves them: a
+`(` inside `; a remark` or inside `"quoted text"` is neither coloured nor
+counted, so it cannot be mistaken for the opener of a form.
+
 | Button | What it does |
 |--------|--------------|
 | **Run** | Execute what's in the editor; commands and output are echoed to the console |
 | **Save** | Write the editor back to the file |
 | **Revert** | Throw away your edits and re-read the file |
+
+A command may be **written across several lines**. A line is a command, as it
+always was, except that a form still open at the end of a line is finished by
+the lines after it — which is how a nested form is written:
+
+```
+(define phi (projectivity (perspectivity C l m)
+                          (perspectivity A m n)))
+```
+
+Blank lines and whole-line remarks between commands are skipped; inside an
+unfinished form they are part of it.
 
 **Run uses the editor, not the file**, so you can try a change before keeping
 it. Edit, run, look at the canvas, adjust — then **Save** when it does what you

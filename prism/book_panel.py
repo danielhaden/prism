@@ -338,6 +338,45 @@ class BookPanel(QDockWidget):
         page = max(0, min(page, self._document.pageCount() - 1))
         self._navigator.jump(page, QPointF(0, 0))
 
+    def show_book(self, name: str) -> bool:
+        """Turn to a book on the shelf by name.
+
+        Args:
+            name: A name, or part of one, as :func:`prism.settings.find_book`
+                matches it. Empty means the book already open.
+
+        Returns:
+            Whether a book was found. The shelf dropdown follows, since this
+                is the same change choosing it there would make.
+        """
+        found = settings.find_book(name)
+        if found < 0:
+            return False
+        if found != settings.current_book():
+            settings.set_current_book(found)
+            self.reload()
+        return True
+
+    def show_place(self, name: str, page: int) -> bool:
+        """Turn to a page of a book, switching books if need be.
+
+        This is what the console's ``(book …)`` form and the Assistant both
+        drive, and it is the only thing either of them can *do* to the panel
+        — reading a book is not an action anybody needs protecting from.
+
+        Args:
+            name: The book, as :meth:`show_book` matches it.
+            page: The zero-based PDF page index.
+
+        Returns:
+            Whether the book was found. A page past the end is clamped by
+                :meth:`go_to_page` rather than refused.
+        """
+        if not self.show_book(name):
+            return False
+        self.go_to_page(page)
+        return True
+
     def _step_page(self, delta: int) -> None:
         self.go_to_page(self._navigator.currentPage() + delta)
 

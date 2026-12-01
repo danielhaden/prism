@@ -465,6 +465,26 @@ def rename_book(index: int, name: str) -> None:
         QSettings().setValue(_SHELF_KEY, json.dumps(shelf))
 
 
+def find_book(name: str) -> int:
+    """Which book on the shelf a name refers to.
+
+    The same loose rule the library and the console both use — see
+    :func:`prism.library.match_book`, which owns it.
+
+    Args:
+        name: A name, or part of one. Empty means the book now open.
+
+    Returns:
+        The index on the shelf, or ``-1`` when nothing matches or several do.
+    """
+    from prism.library import match_book
+
+    shelf = books()
+    if not name or not name.strip():
+        return current_book() if shelf else -1
+    return match_book(shelf, name)
+
+
 def book_path() -> str:
     """The PDF the Book panel reads, or ``""`` when the shelf is empty."""
     shelf = books()

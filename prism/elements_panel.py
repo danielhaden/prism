@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QDockWidget, QTreeWidget, QTreeWidgetItem
 
-from prism.commands import Lambda
+from prism.commands import Lambda, Pair, Projectivity, Segment
 from prism.items import GroupItem, LineItem, PointItem
 
 #: Where a row's **key** is stashed — never the item itself. Qt keeps item
@@ -200,8 +200,13 @@ class ElementsPanel(QDockWidget):
 
         if isinstance(value, Lambda):
             return value.described()
+        if isinstance(value, (Projectivity, Segment, Pair)):
+            # All three read back as the form they would be typed in, which
+            # is what the console shows; a raw repr here would be the only
+            # place in the app that didn't.
+            return value.described(name)
         if isinstance(value, list):
-            return "(" + " ".join(name(item) for item in value) + ")"
+            return "(" + " ".join(self._describe_value(item) for item in value) + ")"
         if isinstance(value, (PointItem, LineItem)):
             return name(value)
         return str(value)
