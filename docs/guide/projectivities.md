@@ -120,11 +120,47 @@ round:
                                (perspectivity C m l)))
 ```
 
-A projectivity is a value, so it keeps the company of the other values:
+### Carrying a whole range across
+
+A projectivity is a value, so it keeps the company of the other values — and
+a range of points is a list, so the lispy thing works:
 
 ```
-(map phi (points-on l))     the corresponding point for each point on l
+(define r (points-on l))
+(map phi r)                 the corresponding point for each point on l
 ```
+
+That gives the images and drops the points they came from, which is what you
+want when the images are the drawing. To keep each point **beside** its
+correspondent — which is the whole content of a projectivity — use
+[`(pairs …)`](console.md#pairs-function-list):
+
+```
+> (define r (points-on L1))
+r = (P2 P3 P4 P5 P6)
+> (pairs p r)
+((P2 P7) (P3 P8) (P4 P9) (P5 P10) (P6 P11))
+```
+
+A range to carry across is quick to lay down with
+[`(add-range …)`](console.md#add-range-segment-count), and the two go together:
+
+```
+(add-range (segment-on l A B) 10)
+(pairs phi (points-on l))
+```
+
+Each pair opens into its two points wherever points are wanted, so the
+correspondence can be drawn as well as read:
+
+```
+(map join (pairs p r))
+```
+
+For a **perspectivity** every one of those joins passes through the centre —
+they are the pencil the correspondence is made of, so drawing them is as
+direct a check on the figure as there is. For a two-step projectivity they do
+not, and the fact that they don't is the reason the axis has to exist.
 
 ### What is constructed, and what is refused
 

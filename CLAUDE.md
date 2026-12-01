@@ -438,7 +438,7 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(move-snapped-point <point> <fraction>)`,
   `(segment <line> <point> <point>)`, `(segment <line> -full)`,
   `(segment <segment>)`, `(segment-on <line> <point> <point>)`,
-  `(add-range <segment> <count>)`,
+  `(add-range <segment> <count>)`, `(pairs <function> <list>)`,
   `(draw-triangle <p> <p> <p>)`, `(ls [-points|-lines])`, `(range <from>
   <to> <step>)`, `(help)`.
 - **Numbers are values**, not only element names: `(list …)` gathers them,
@@ -453,6 +453,32 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(range …)` includes **both ends** (tolerance 1e-9 on the count, or 9/10
   by tenths from 2/10 stops one short), ignores the step's sign, walks
   either direction, and caps at `RANGE_LIMIT` (200).
+- **A pair is a value, not a list of two, and that is forced.** Lists here
+  are flat — `(list …)` and `(map …)` both flatten, which is what lets forms
+  compose without anyone thinking about depth — so `(list (list P1 P2) (list
+  P3 P4))` gives `(P1 P2 P3 P4)` and there is no nested list to hold a
+  correspondence in. `Pair` therefore sits beside `Segment` as a value, and a
+  list of pairs stays as flat as every other list. Making lists nest instead
+  was never on: it would change a documented rule the whole language leans on.
+- **`_flatten()._opened()` is the only place a pair opens.** A pair reads as
+  its two elements wherever elements are wanted, so `(format <pairs> …)`,
+  `(map join <pairs>)` and the rest work without knowing what a pair is. A
+  matching branch in `_as_list()` was written and deleted: no form can be
+  handed a *bare* pair (the only thing that makes pairs makes a list of
+  them), so it was a second mechanism for one rule — and the fault injection
+  that removed it changed nothing, which is how it was found.
+- **`(pairs …)` is `(map …)` keeping the question beside the answer.** `(map
+  …)` drops the inputs, which is right when the outputs are the drawing;
+  a correspondence is the other case, since *which* point goes to which is
+  the whole content of a projectivity. It demands one answer per element —
+  a function drawing several lines per point is sent to `(map …)`. It is
+  **not** in `NON_RECORDING`: calling a projectivity draws joins and takes
+  crossings, so it builds.
+- **`_surviving()`'s list branch now goes through `_still_held()`**, which
+  drops a pair when **either** half leaves the canvas — half a correspondence
+  is not one. `ElementsPanel._describe_value` recurses for list items rather
+  than calling `element_id` on each, so a pair inside a named list prints as
+  `(P2 P7)` instead of `(? ?)`.
 - **Segments: `(segment …)` draws, `(segment-on …)` names.** The two words
   differ by `-on` because they are the same part of the same line — the
   drawing of it, and the thing itself. `Segment` is a value class beside

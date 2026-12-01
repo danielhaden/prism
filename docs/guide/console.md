@@ -1046,6 +1046,48 @@ argument:
 (map hide (points-on L1))
 ```
 
+### `(pairs <function> <list>)`
+
+The same calls [`(map …)`](#map-function-list) makes, but each element is kept
+beside its answer.
+
+```
+(define r (points-on L1))
+(pairs phi r)
+```
+
+```
+> (pairs phi r)
+((P2 P7) (P3 P8) (P4 P9) (P5 P10) (P6 P11))
+```
+
+`(map …)` keeps the answers and drops the questions, which is what you want
+when the answers are the drawing. A **correspondence** is the other case: the
+whole content of a projectivity is *which* point goes to which, and reading
+that off two separate lists is work the console should be doing.
+
+Pairs are values, not lists of two, so the result is as flat as every other
+list here — which is the only way it could be, since
+[`(list …)`](#list-item) flattens. Each pair opens into its two elements
+wherever elements are wanted, so the forms that take points take pairs of them
+without knowing what a pair is:
+
+```
+(map join (pairs phi r))      # the join of each point to its image
+(format (pairs phi r) 4 red)  # both halves of every pair
+```
+
+For a **perspectivity** those joins are the pencil through the centre, every
+one of them — which is as direct a check on the figure as you will get.
+
+The function is called once per element, left to right, so anything it draws
+is drawn in that order and the pairs come back in it too. It has to answer
+with one thing per element: a function drawing several lines per point has no
+pair to make, and is sent to `(map …)` instead.
+
+A name holding pairs outlives them the way any name does — delete half of one
+and that pair goes from the list, since half a correspondence is not one.
+
 ### `(help)`
 
 List the available commands.

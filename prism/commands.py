@@ -60,6 +60,51 @@ class Lambda:
         return f"<Lambda {self.name or '?'}({', '.join(self.params)})>"
 
 
+class Pair:
+    """Two things held together, as one value.
+
+    Lists in this language are **flat** — ``(list …)`` and ``(map …)`` both
+    flatten, so that forms compose without anyone having to think about
+    depth. That leaves no way to say "these two go together", which is
+    exactly what a correspondence is: a point and the point it is carried
+    to. A pair is therefore a value rather than a list of two, and a list of
+    pairs stays as flat as every other list in the language.
+
+    It reads as a two-element list wherever elements are wanted, so the
+    forms that take points take pairs of them without knowing what a pair
+    is: ``(map join (pairs phi r))`` draws the join of each point to its
+    correspondent.
+    """
+
+    def __init__(self, first: object, second: object):
+        """
+        Args:
+            first: The thing on the left of the pair — whatever a form can
+                hand back, which for a correspondence is a point.
+            second: The thing on the right.
+        """
+        self.first = first
+        self.second = second
+
+    def both(self) -> list:
+        """The two, as a list — what a pair reads as where a list is wanted."""
+        return [self.first, self.second]
+
+    def described(self, name: Callable) -> str:
+        """How it reads back, e.g. ``(P2 P5)``.
+
+        Args:
+            name: Gives an element's console name, e.g. ``P1``.
+
+        Returns:
+            The text.
+        """
+        return f"({name(self.first)} {name(self.second)})"
+
+    def __repr__(self) -> str:
+        return f"<Pair {self.first!r}, {self.second!r}>"
+
+
 class Segment:
     """The part of a line between two of its points, as a value.
 
@@ -299,6 +344,7 @@ class CommandInterpreter:
             "define": self._form_define,
             "lambda": self._form_lambda,
             "map": self._form_map,
+            "pairs": self._form_pairs,
             "draw-triangle": self._form_draw_triangle,
             "draw-cevians": self._form_draw_cevians,
             "points": self._form_points,
@@ -460,13 +506,7 @@ class CommandInterpreter:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value  # a number has nothing on the canvas to outlive
         if isinstance(value, list):
-            kept = [
-                item
-                for item in value
-                # Numbers are not on the canvas and never were, so they
-                # are not what this prunes.
-                if isinstance(item, (int, float)) or _on_canvas(item)
-            ]
+            kept = [item for item in value if self._still_held(item)]
             if len(kept) != len(value):
                 self._variables[name] = kept
             if not kept:
@@ -478,6 +518,26 @@ class CommandInterpreter:
             del self._variables[name]
             raise CommandError(f"{name!r} is no longer on the canvas.")
         return value
+
+    @staticmethod
+    def _still_held(item) -> bool:
+        """Whether a named list should keep this item.
+
+        Numbers are not on the canvas and never were, so they are not what
+        this prunes. A **pair** goes when either of its two does: half a
+        correspondence is not one, and the list is a list of pairs.
+
+        Args:
+            item: One item of a named list.
+
+        Returns:
+            Whether to keep it.
+        """
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            return True
+        if isinstance(item, Pair):
+            return all(_on_canvas(part) for part in item.both())
+        return _on_canvas(item)
 
     # -- Argument coercion -------------------------------------------------
 
@@ -573,6 +633,8 @@ class CommandInterpreter:
             return value.name or value.described(self._element_name)
         if isinstance(value, Segment):
             return value.name or value.described(self._element_name)
+        if isinstance(value, Pair):
+            return value.described(self._element_name)
         if isinstance(value, (PointItem, LineItem)):
             return self._element_name(value)
         if isinstance(value, list):
@@ -921,6 +983,10 @@ class CommandInterpreter:
             "  (define (<name> <p> …) …)   name a function, the short way;\n"
             "                              then (<name> P1) calls it\n"
             "  (map <function> <list>)     call it on each element in turn\n"
+            "  (pairs <function> <list>)   the same calls, but each element\n"
+            "                              kept beside its answer: ((P2 P5)\n"
+            "                              (P3 P6)). A projectivity over a\n"
+            "                              range reads as the correspondence\n"
             "  (ls [-points | -lines])     list canvas elements\n"
             "  (help)                      show this help\n"
             "\n"
@@ -1988,10 +2054,18 @@ class CommandInterpreter:
         return [value]
 
     def _flatten(self, args, kind, noun: str) -> list:
-        """Every element across the arguments, checked to be of one kind."""
+        """Every element across the arguments, checked to be of one kind.
+
+        A pair opens into its two, so a list of them — what ``(pairs …)``
+        gives — feeds every form that takes elements without that form
+        having to know what a pair is. This is the **only** place that
+        opens one: no form can be handed a bare pair, since the only thing
+        that makes pairs makes a list of them, so :meth:`_as_list` knowing
+        about pairs as well would be a second mechanism for one rule.
+        """
         found = []
         for argument in args:
-            for item in self._as_list(argument):
+            for item in self._opened(self._as_list(argument)):
                 if not isinstance(item, kind):
                     raise CommandError(
                         f"Expected a {noun}, got {self._element_name(item)}."
@@ -1999,6 +2073,21 @@ class CommandInterpreter:
                 if not any(other is item for other in found):
                     found.append(item)
         return found
+
+    @staticmethod
+    def _opened(items: list) -> list:
+        """The items, with any pair replaced by the two things in it.
+
+        Args:
+            items: Values, some of which may be pairs.
+
+        Returns:
+            The items, one level flatter.
+        """
+        opened = []
+        for item in items:
+            opened.extend(item.both() if isinstance(item, Pair) else [item])
+        return opened
 
     def _form_rm(self, args) -> str:
         if len(args) != 1:
@@ -2880,6 +2969,66 @@ class CommandInterpreter:
             return "\n".join(gathered)
         return gathered
 
+    def _form_pairs(self, args) -> list:
+        """``(pairs phi <points>)`` — each one beside what the function gives it.
+
+        :meth:`_form_map` keeps the answers and drops the questions, which is
+        what you want when the answers are the drawing. A correspondence is
+        the other case: the whole content of a projectivity is *which* point
+        goes to which, and reading that off two separate lists is work the
+        console should be doing::
+
+            (define r (points-on L1))
+            (pairs phi r)
+            ((P2 P5) (P3 P6) (P4 P7))
+
+        Pairs are values, not lists of two, so the result is as flat as every
+        other list here (see :class:`Pair`). Each pair reads as its two
+        elements where elements are wanted, which is what lets the joins be
+        drawn without a form that knows about pairs::
+
+            (map join (pairs phi r))   the join of each point to its image
+
+        The function is called once per element, left to right, so anything
+        it draws is drawn in that order and the pairs come back in it too.
+
+        Args:
+            args: The function, and the list to call it on.
+
+        Returns:
+            One :class:`Pair` per element.
+        """
+        if len(args) != 2:
+            raise CommandError(_PAIRS_USAGE)
+        callee = self._value(args[0])
+        if isinstance(callee, list):
+            raise CommandError(
+                "(pairs …) takes a function, not a list — it is (map …) "
+                "keeping each question beside its answer.\n" + _PAIRS_USAGE
+            )
+        items = self._as_list(args[1])
+        if not items:
+            raise CommandError(
+                "That list is empty, so there is nothing to pair."
+            )
+        named = self._describe(callee)
+        gathered = []
+        for item in items:
+            answer = self._apply(callee, [item], named)
+            if isinstance(answer, list):
+                raise CommandError(
+                    f"{named} gave {_count(len(answer), 'thing')} for "
+                    f"{self._describe(item)}, and a pair holds one. Use "
+                    "(map …) where a call answers with several."
+                )
+            if answer is None:
+                raise CommandError(
+                    f"{named} gave nothing for {self._describe(item)}, so "
+                    "there is no pair to make."
+                )
+            gathered.append(Pair(item, answer))
+        return gathered
+
     def _form_ls(self, args) -> str:
         show_points = show_lines = True
         if args:
@@ -2917,6 +3066,8 @@ class CommandInterpreter:
             return value.described(self._element_name)
         if isinstance(value, Segment):
             return value.described(self._element_name)
+        if isinstance(value, Pair):
+            return value.described(self._element_name)
         if isinstance(value, float):
             return _number_text(value)
         if isinstance(value, PointItem):
@@ -2939,6 +3090,8 @@ class CommandInterpreter:
             return item.name or item.described(self._element_name)
         if isinstance(item, Segment):
             return item.name or item.described(self._element_name)
+        if isinstance(item, Pair):
+            return item.described(self._element_name)
         return str(item)
 
     def _point_name(self, point) -> str:
@@ -3015,6 +3168,13 @@ _SEGMENT_USAGE = (
     "Usage: (segment <line> <point> <point>)  draw only the part between\n"
     "   or: (segment <line> -full)            draw the whole line again\n"
     "  e.g. (segment L1 P2 P3), or (segment L1 (meets L1 (list L2 L3)))"
+)
+
+#: Shown whenever (pairs ...) can't read its arguments.
+_PAIRS_USAGE = (
+    "Usage: (pairs <function> <list>)  each element beside what the\n"
+    "                                  function gives for it\n"
+    "  e.g. (pairs phi (points-on L1)) - the correspondence, read off"
 )
 
 #: Shown whenever (segment-on ...) can't read its arguments. It names the
