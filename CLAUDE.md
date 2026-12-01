@@ -662,6 +662,22 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   target line is refused, because every join from a point on a line is that
   line again and the whole range would collapse to one point. The refusal
   explains the product rule, which is the only place a user meets it.
+- **Steps chain on the line they share, not on an order written down.**
+  `_chained()` turns a piece to meet the one before it — `reversed()` is the
+  same centre with the lines swapped, the same joins, the same correspondence
+  — so `(projectivity (perspectivity P1 L2 L4) (perspectivity P2 L3 L2))`
+  builds the chain L4-L2-L3 instead of being refused for not joining up
+  tail-to-head. It reads back written the way it was made, which is how you
+  see which chain you got. Demanding `steps[-1].target is next.source` was
+  reading "from" and "to" as a direction, when `Perspectivity` itself says
+  they only name the lines.
+- **Where both orientations would join up, what was written wins.** A piece
+  already pointing the way the chain runs is left alone (`piece.target() is
+  end and piece.source() is not end` — the second half is for a chain that
+  comes *back* to the line it left, where both ends are the chain's end), and
+  the first piece is turned only when the second asks it to and leaving it
+  alone would not have joined up at all. So every chain that built before
+  builds identically; this is purely additive.
 - **Either line, either way.** Calling one on a point of the line it *ends*
   on runs it backwards — `(phi C)` is `A` when `(phi A)` is `C`. The
   correspondence has no direction; only the way it was written does.

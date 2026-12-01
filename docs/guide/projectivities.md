@@ -83,7 +83,28 @@ two distinct lines, and the line their intermediate range lies on is the
 (projectivity <perspectivity> <perspectivity> …)
 ```
 
-Each step must end on the line the next one starts from.
+Consecutive steps chain through the line they **share**, and that shared line
+is the axis.
+
+Which way round each step is written does not matter. A perspectivity is a
+correspondence between two ranges, not a procedure run on one of them — the
+same join reads it both ways — so a step is turned to meet the one before it
+rather than refused:
+
+```
+> (define phi (projectivity (perspectivity P1 L2 L4)
+                            (perspectivity P2 L3 L2)))
+phi = (projectivity (perspectivity P1 L4 L2) (perspectivity P2 L2 L3))
+```
+
+Those two steps share `L2`, so that is the axis, and the chain is `L4` to `L2`
+to `L3`. It reads back written the way it was made, which is how you check it
+chained the way you meant.
+
+A step already written the way the chain runs is left alone, so where both
+ways would join up — two steps relating the same pair of lines — the order you
+wrote them in is the one taken. Steps with no line in common are refused:
+there is no range to carry from one to the other.
 
 ### Carrying a point across
 

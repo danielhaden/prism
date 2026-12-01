@@ -961,8 +961,9 @@ class CommandInterpreter:
             "  (perspectivity <c> <l> <m>) the range on l projected from c\n"
             "                              onto m; a value — call it on a\n"
             "                              point of either line, either way\n"
-            "  (projectivity <persp> …)    their product, in order — the\n"
-            "                              middle line is its axis\n"
+            "  (projectivity <persp> …)    their product; steps chain\n"
+            "                              through the line they share,\n"
+            "                              and that line is the axis\n"
             "  (points) / (lines)          everything on the canvas\n"
             "  (meets <lines>)             where those lines cross\n"
             "  (lines-through <point>)     the lines it lies on\n"
@@ -1610,7 +1611,7 @@ class CommandInterpreter:
         return Projectivity([Perspectivity(centre, source, target)])
 
     def _form_projectivity(self, args) -> Projectivity:
-        """``(projectivity <perspectivity> …)`` — their product, in order.
+        """``(projectivity <perspectivity> …)`` — their product.
 
         Two perspectivities suffice to relate ranges on any two distinct
         lines, and that product is the projectivity; the line the intermediate
@@ -1627,8 +1628,20 @@ class CommandInterpreter:
 
             (map phi (points-on l))
 
-        Each step must end on the line the next one starts from, so a chain
-        that does not join up is refused rather than half-drawn.
+        Consecutive steps chain through the line they **share**, and that
+        shared line is the axis. Which way round each step was written does
+        not matter: a perspectivity is a correspondence between two ranges,
+        not a procedure run on one of them, so a step is turned to meet the
+        one before it rather than refused::
+
+            (projectivity (perspectivity P1 L2 L4)
+                          (perspectivity P2 L3 L2))
+
+        shares L2, so it is the chain L4 to L2 to L3, and reads back written
+        that way. A step written the way the chain already runs is left
+        alone, so the order it is written in still decides the direction
+        where there is a choice. A step sharing no line with the one before
+        it is refused: there is no range to carry across.
 
         Returns:
             The projectivity.
@@ -1638,10 +1651,10 @@ class CommandInterpreter:
                 "Usage: (projectivity <perspectivity> …)\n"
                 "  e.g. (projectivity (perspectivity C L1 L3)\n"
                 "                     (perspectivity A L3 L2))\n"
-                "  Each step carries the range to the line the next starts on;\n"
-                "  L3 there is the axis. Call the result on a point."
+                "  Steps chain through the line they share — L3 there, which\n"
+                "  is the axis. Call the result on a point."
             )
-        steps = []
+        pieces = []
         for argument in args:
             value = self._one(self._value(argument), "perspectivity")
             if not isinstance(value, Projectivity):
@@ -1650,16 +1663,58 @@ class CommandInterpreter:
                     f"is {self._describe(value)}. Write each step as "
                     "(perspectivity <centre> <from-line> <to-line>)."
                 )
-            if steps and steps[-1].target is not value.steps[0].source:
+            pieces.append(value)
+        return Projectivity(self._chained(pieces))
+
+    def _chained(self, pieces: list) -> list:
+        """The steps of several perspectivities, as one chain.
+
+        Each piece is turned, if it needs to be, so that it starts on the
+        line the one before it ends on. Turning one costs nothing and means
+        nothing: :meth:`Perspectivity.reversed` is the same centre with the
+        lines swapped, the same joins, the same correspondence read from the
+        other side.
+
+        A piece written the way the chain already runs is left alone, so
+        where both ways would join up — two steps relating the same pair of
+        lines — the order it was written in is the one that is taken. The
+        first piece is turned only when the second asks it to, and only when
+        leaving it alone would not have joined up at all.
+
+        Args:
+            pieces: The perspectivities, in the order they were written.
+
+        Returns:
+            The steps, in one order.
+
+        Raises:
+            CommandError: If two consecutive pieces share no line.
+        """
+        first = pieces[0]
+        if len(pieces) > 1 and not self._shares(first.target(), pieces[1]):
+            if self._shares(first.source(), pieces[1]):
+                first = first.reversed()
+        steps = list(first.steps)
+        for piece in pieces[1:]:
+            end = steps[-1].target
+            if piece.target() is end and piece.source() is not end:
+                piece = piece.reversed()
+            elif piece.source() is not end:
                 raise CommandError(
-                    f"That step starts on "
-                    f"{self._line_name(value.steps[0].source)}, but the one "
-                    f"before it ends on {self._line_name(steps[-1].target)}. "
-                    "A projectivity is a chain: each step carries the range "
-                    "to the line the next one starts from."
+                    f"That step relates {self._line_name(piece.source())} "
+                    f"and {self._line_name(piece.target())}, and the one "
+                    f"before it ends on {self._line_name(end)}, which is "
+                    "neither. Two perspectivities chain through the line "
+                    "they share, and that line is the axis — so each step "
+                    "must have a line in common with the one before it."
                 )
-            steps.extend(value.steps)
-        return Projectivity(steps)
+            steps.extend(piece.steps)
+        return steps
+
+    @staticmethod
+    def _shares(line: LineItem, piece: Projectivity) -> bool:
+        """Whether a chain of perspectivities starts or ends on this line."""
+        return piece.source() is line or piece.target() is line
 
     def _carry(self, projectivity: Projectivity, argument) -> PointItem:
         """Carry a point through a projectivity, constructing as it goes.
