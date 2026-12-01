@@ -433,67 +433,147 @@ A representation of the figure that knows nothing about drawing it, built
 - **Nothing under `prism.model` imports Qt.** That is the enforcement, not a
   preference: it keeps the geometry testable in milliseconds and makes the
   split impossible to violate quietly.
-- **Homogeneous coordinates.** A point is `(x, y, w)`, a line is `(a, b, c)`,
-  and join and meet are the same cross product — `join` and `meet` are
-  literally one function read two ways. An ideal point is `w == 0`, arriving
-  from the meet of two parallels like any other point, so `InfinityAnchor`,
-  its frozen direction and `settle_ideal_points()` have no counterpart.
-- **`Point` and `Line` refuse `==` and refuse to be hashed.** `(1,2,1)` and
-  `(2,4,2)` are one point written twice, so the free equality is wrong in the
-  direction that never raises — it would answer `False` inside `if p in seen`
-  and nobody would see it. Ask `same_point`/`same_line` with a tolerance, or
-  compare the nodes that own the coordinates. **Identity lives on the node,
-  never on the triple**; a frozen slotted dataclass, measured against
-  `NamedTuple` (which hands over the broken `__eq__`), `dict` (2× slower, 2×
-  the memory) and numpy (`np.cross` on 3-vectors is **106× slower** than a
-  tuple cross product — and the project has no numpy dependency).
-- **Derived triples are rescaled so the largest component is 1.** Not a
-  nicety: iterating a two-perspectivity projectivity grows coordinates ~5e4 a
-  step and hits `inf` by step 60. Rescaled, a 40-step chain tracks exact
-  `Fraction` arithmetic to 3e-14.
-- **Which tolerances may be constants, and which may not.** An angle is
-  scale-free, so `PARALLEL_EPS = 1e-6` ports unchanged from `LineItem`. A
-  distance in coordinate units is comparable with other such distances, so
-  `CONCURRENT_EPS = 1e-6` ports unchanged from `CanvasScene`. But the obvious
-  single test for *same line* — the sine between whole coefficient triples —
-  mixes direction with offset, and the offset carries the figure's units:
-  **measured, it swings six orders of magnitude when one unchanged
-  configuration is translated from the origin to a megapixel out.** So
-  `same_line` runs two tests, angle as an angle and offset as a distance.
-  Classify a tolerance before moving it.
-- **Degeneracy needs no tolerance.** Proportional float triples cancel to
-  exactly `(0,0,0)` by every route one node can be named twice, so `join` and
-  `meet` raise `Degenerate` on an exact zero and leave *nearly* the same line
-  to the caller — the only layer that knows the figure's scale.
-- **A distance is only between ordinary things.** An ideal point has no place,
-  so `distance`/`separation` answer `inf` there *even when the point lies on
-  the line*; `on_line` owns that case and compares directions by angle.
-  Rescaling is why: it leaves a line's own direction only *nearly*
-  proportional, so an exact residual test silently reported `inf` for a
-  point that was on the line. That was a real bug, caught by the properties.
-- **`concurrence`/`collinearity` meet the best-conditioned pair**, not the
-  first two, so three lines two of which nearly coincide still answer from
-  geometry rather than rounding noise — and two parallels among three give a
-  genuine finite miss instead of an infinity.
-- **Numeric incidence is not `lines_through`.** The canvas reports *recorded
-  relations*: a line that merely passes through a point is not through it.
-  `on_line` must never be used to answer `(points-on …)`, or every figure
-  built on it changes meaning.
+
+### The plane and its centre
+
+One infinite plane, centre at `(0, 0)`, every ordinary point given as its
+distance along and up from there. **The centre is bookkeeping, not geometry**
+— a chart, which nothing in the console language names or can. Projectively
+there is no centre to the plane (any point goes to any other under a
+projectivity), so this does not contradict *no metric grid or origin axes*: a
+construction wanting an origin adds a point and uses that. Say so if anyone
+proposes building on `(0, 0)`.
+
+### A point is `(x, y, angle)`
+
+Chosen by Daniel over homogeneous `(x, y, w)`, after both were built and
+measured. The trade is recorded here because it is easy to re-litigate.
+
+- **Ordinary point**: numbers for `x` and `y`, plus a **bearing** in `[0, 2π)`,
+  counter-clockwise from the horizon. The bearing is **derived in
+  `__post_init__` and overwrites whatever was passed**, so it can never
+  contradict the place. Read it; never set it.
+- **Ideal point**: `None` for both `x` and `y` — there is no place to measure
+  — plus the **direction** it stands for, folded into `[0, π)`. The angle is
+  the whole of the point there.
+- **The two ranges differ deliberately.** A bearing has a side: `(3, 4)` and
+  `(-3, -4)` are different points, so it runs to 2π. A direction has none: the
+  place where parallels meet is one point, not two, so it folds at π.
+- `x` and `y` are **both numbers or both None**; a half-placed point raises at
+  construction.
+- Use `Point.at(x, y)` and `Point.ideal(angle)`. `place(p)` returns `None` for
+  an ideal point — the null at the boundary, where the question has no answer.
+
+**What this gains.** The representation is **canonical**, one triple per point,
+so there is nothing to rescale and no overflow: `meet` divides the weight out
+at every crossing, which holds coordinates to the size of the figure. Measured:
+a two-perspectivity projectivity iterated **200 steps** stays bounded and
+tracks exact `Fraction` arithmetic to 2.8e-14. Homogeneous coordinates grow
+~5e4 a step and reach `inf` by step 60 unless explicitly rescaled. A direction
+is also readable straight off a point, which is what Daniel wanted it for.
+
+**What it costs.** Three things, all paid inside this module:
+
+1. **`join` and `meet` are two implementations, not one.** Points and lines
+   have different shapes now, so duality is stated twice rather than embodied
+   once, and each carries the `None` cases — a join branches on whether either
+   end is ideal, a meet on whether the lines are parallel.
+2. **Degeneracy stops being tolerance-free in one case.** Folding an angle
+   into `[0, π)` rounds, so two routes to one direction are never
+   bit-identical and `join` of two ideal points must compare against
+   `PARALLEL_EPS`. Over `(x, y, w)` that case was exact — proportional triples
+   cancel to exactly zero. This is a tolerance the *representation* introduces,
+   not one the geometry demands.
+3. **A matrix projectivity needs conversion.** `(x, y, w)` made one a matrix
+   multiply. Here it is convert → multiply → convert, with a branch on the
+   weight (see `to_triple`/`from_triple` in the tests). Prism keeps the
+   *relation* rather than the matrix, so nothing in the app needs this — but a
+   future `(matrix …)` form would.
+
+Cost in time is small: +13% on the 48-line sweep (0.538ms against 0.478ms for
+1128 crossings), 2x on bare point construction from the `atan2`. Both are ~200x
+under `_intersection_of`'s 96.2ms on the same figure, so performance does not
+pick between them.
+
+### Still no `==`
+
+The representation is canonical, so `==` would no longer *lie* about
+projective identity the way it would over homogeneous coordinates. It stays
+refused for the plainer reason that these are floats: two points computed by
+different routes to one place differ in the last bits, so `==` answers `False`
+while `if p in seen` quietly goes wrong — measured, the coordinates differ in
+over half of random figures. `Point` and `Line` raise on `==` and are
+unhashable. **Identity lives on the node, never on the triple.**
+
+### Which tolerances may be constants
+
+- An angle is scale-free, so `PARALLEL_EPS = 1e-6` ports unchanged from
+  `LineItem`.
+- A distance in coordinate units is comparable with other such distances, so
+  `CONCURRENT_EPS = 1e-6` ports unchanged from `CanvasScene`.
+- But the obvious single test for *same line* — the sine between whole
+  coefficient triples — mixes direction with offset, and the offset carries the
+  figure's units: **measured, it swings six orders of magnitude when one
+  unchanged configuration is translated from the origin to a megapixel out.**
+  So `same_line` runs two tests, angle as an angle and offset as a distance.
+  **Classify a tolerance before moving it.**
+
+### Distances, and where there are none
+
+**A distance is only between ordinary things.** An ideal point has no place, so
+`distance`/`separation` answer `inf` there *even when the point lies on the
+line*; `on_line` owns that case and compares directions by angle. This was a
+real bug first time round — an exact residual test reported `inf` for a point
+that was on the line — caught by the properties.
+
+### The conditioning choice, and its asymmetry
+
+`concurrence`/`collinearity` combine the **best-conditioned pair**, not the
+first two. The reason differs by side, and fault injection is what established
+that:
+
+- **For lines it is genuinely conditioning.** `meet` divides by
+  `a1·b2 - a2·b1`, which cancels catastrophically for near-coincident lines, so
+  three lines two of which nearly coincide would answer from rounding noise.
+- **For points it is not.** `join` hands its small differences to `_as_line`,
+  which divides by the largest of them and keeps the ratio — measured, joining
+  two points 1e-7 apart at a coordinate of 1e6 still puts the third *exactly*
+  on the line. What `_best_points` earns is **totality**: three points two of
+  which coincide are collinear, and joining that pair would raise instead of
+  answering 0.0.
+
+Two parallels among three still give a genuine finite miss, because a crossing
+pair is preferred.
+
+### Numeric incidence is not `lines_through`
+
+The canvas reports *recorded relations*: a line that merely passes through a
+point is not through it. **`on_line` must never answer `(points-on …)`**, or
+every figure built on one changes meaning. Decided: when the model takes over,
+`commands.py` unions the model's geometric relations with the scene's drawing
+relations (`range_anchor`, `bounded_by`), since it is the layer that already
+knows about drawing.
 
 ### Tests (`tests/`)
 
 New with the model layer, and a departure from the scratchpad harnesses: the
-model needs no Qt, so its tests are cheap, tracked and run in 0.15s with the
-standard library alone.
+model needs no Qt, so its tests are cheap, tracked and run in under 0.2s with
+the standard library alone.
 
 ```
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-46 checks, **fault-injected 9 ways and all 9 caught**. They are properties
-over thousands of random figures, not examples, plus theorems checked to the
+63 checks, **fault-injected 12 ways and all 12 caught**. Properties over
+thousands of random figures rather than examples, plus theorems checked to the
 bit: Desargues, Pappus, a perspectivity's joins through its centre, Coxeter
 4.31, and incidence preserved under random projective transforms.
+
+**Two injections missed on the first pass, and both pointed at missing checks
+rather than dead code** — the ideal line passed as `meet`'s *first* argument
+(every test had it second), and a duplicate point among three. Both now
+tested. The same pass also proved a docstring claim false: `_best_points` was
+documented as a conditioning choice, which measurement contradicted.
 
 ## The console (S-expression CLI)
 

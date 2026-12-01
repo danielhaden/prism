@@ -19,6 +19,7 @@ from fractions import Fraction
 from prism.model.geometry import (
     CONCURRENT_EPS,
     IDEAL_LINE,
+    TURN,
     Degenerate,
     Line,
     Point,
@@ -26,6 +27,7 @@ from prism.model.geometry import (
     collinearity,
     concurrence,
     concurrent,
+    direction_angle,
     direction_of,
     distance,
     is_ideal,
@@ -51,12 +53,33 @@ ROUNDS = 2000
 
 def a_point(rng: random.Random) -> Point:
     """A random ordinary point in the usual span."""
-    return Point(rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN))
+    return Point.at(rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN))
 
 
 def a_line(rng: random.Random) -> Line:
     """A random line, as the join of two random points."""
     return join(a_point(rng), a_point(rng))
+
+
+def to_triple(p: Point) -> tuple:
+    """A point as homogeneous coordinates, for matrix work.
+
+    The conversion a projectivity written as a 3x3 matrix would need. Prism
+    keeps the *relation* rather than the matrix — a perspectivity draws a join
+    and takes a crossing — so nothing in the app needs this; the transform
+    properties below do.
+    """
+    if p.x is None:
+        return (math.cos(p.angle), math.sin(p.angle), 0.0)
+    return (p.x, p.y, 1.0)
+
+
+def from_triple(triple: tuple) -> Point:
+    """Homogeneous coordinates back to a point, ideal when the weight is zero."""
+    x, y, w = triple
+    if w == 0.0:
+        return Point.ideal(math.atan2(y, x))
+    return Point.at(x / w, y / w)
 
 
 def matrix_times(m: tuple, triple: tuple) -> tuple:
@@ -77,8 +100,6 @@ def inverse_transpose(m: tuple) -> tuple:
         (b * f - c * e, c * d - a * f, a * e - b * d),
     )
     det = a * cof[0][0] + b * cof[0][1] + c * cof[0][2]
-    # adjugate / det is the inverse; the cofactor rows above are already the
-    # adjugate transposed, so dividing them in place gives the inverse transpose.
     return tuple(tuple(x / det for x in row) for row in cof)
 
 
@@ -94,8 +115,76 @@ def a_transform(rng: random.Random) -> tuple:
             return m
 
 
+def whole_triple_sine(first: Line, second: Line) -> float:
+    """The test same_line deliberately does not use. See its docstring."""
+    def norm(t):
+        return math.sqrt(sum(c * c for c in t))
+    a, b = first._triple(), second._triple()
+    product = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+               a[0] * b[1] - a[1] * b[0])
+    return norm(product) / (norm(a) * norm(b))
+
+
+class TestTheRepresentation(unittest.TestCase):
+    """What a point is, and the invariants the constructor keeps."""
+
+    def test_a_point_is_either_placed_or_ideal(self):
+        for half in ((3.0, None), (None, 4.0)):
+            with self.subTest(half=half):
+                with self.assertRaises(ValueError):
+                    Point(*half)
+
+    def test_a_bearing_is_derived_and_cannot_lie(self):
+        """Whatever angle is passed for a placed point is overwritten."""
+        for claimed in (0.0, 1.0, -5.0, 99.0):
+            with self.subTest(claimed=claimed):
+                p = Point(3.0, 4.0, claimed)
+                self.assertAlmostEqual(p.angle, math.atan2(4.0, 3.0), places=15)
+
+    def test_a_bearing_runs_to_a_full_turn_and_keeps_its_side(self):
+        rng = random.Random(21)
+        for _ in range(ROUNDS):
+            p = a_point(rng)
+            self.assertTrue(0.0 <= p.angle < TURN, p.angle)
+        here, opposite = Point.at(3.0, 4.0), Point.at(-3.0, -4.0)
+        self.assertFalse(same_point(here, opposite))
+        self.assertAlmostEqual(abs(here.angle - opposite.angle), math.pi,
+                               places=12)
+
+    def test_a_direction_folds_at_half_a_turn_and_has_no_side(self):
+        rng = random.Random(22)
+        for _ in range(ROUNDS):
+            p = Point.ideal(rng.uniform(-20.0, 20.0))
+            self.assertTrue(0.0 <= p.angle < math.pi, p.angle)
+        self.assertTrue(same_point(Point.ideal(0.0), Point.ideal(math.pi)))
+        self.assertTrue(same_point(Point.ideal(0.3), Point.ideal(0.3 + math.pi)))
+
+    def test_the_representation_is_canonical(self):
+        """One triple per point, so there is nothing to rescale."""
+        rng = random.Random(23)
+        for _ in range(ROUNDS):
+            x, y = rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN)
+            one, two = Point.at(x, y), Point(x, y, 7.0)
+            self.assertEqual((one.x, one.y, one.angle),
+                             (two.x, two.y, two.angle))
+
+    def test_a_line_is_still_given_up_to_scale(self):
+        self.assertTrue(same_line(Line(1.0, -1.0, 0.0), Line(-2.0, 2.0, 0.0)))
+        self.assertEqual(rescaled(Line(-2.0, 2.0, 0.0))._triple(),
+                         (-1.0, 1.0, 0.0))
+        self.assertEqual(rescaled(Line(1.0, -1.0, 0.0))._triple(),
+                         (1.0, -1.0, 0.0))
+
+    def test_place_is_the_null_an_ideal_point_has_no_answer_for(self):
+        self.assertEqual(place(Point.at(3.0, 4.0)), (3.0, 4.0))
+        self.assertIsNone(place(Point.ideal(1.0)))
+
+    def test_the_centre_has_no_bearing_and_zero_stands_in(self):
+        self.assertEqual(Point.at(0.0, 0.0).angle, 0.0)
+
+
 class TestJoinAndMeet(unittest.TestCase):
-    """The two operations, and the fact that they are one."""
+    """The two operations, and the cases that None brings with it."""
 
     def test_a_join_holds_both_its_points(self):
         rng = random.Random(1)
@@ -117,15 +206,22 @@ class TestJoinAndMeet(unittest.TestCase):
             worst = max(worst, distance(crossing, first), distance(crossing, second))
         self.assertLess(worst, 1e-9, f"worst miss {worst:.3e}")
 
-    def test_join_and_meet_are_the_same_arithmetic(self):
-        """Duality, as the module claims it: one function, two readings."""
-        rng = random.Random(3)
+    def test_a_place_joined_to_a_direction_runs_that_way(self):
+        rng = random.Random(24)
+        worst_miss, worst_turn = 0.0, 0.0
         for _ in range(ROUNDS):
-            one = (rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN), 1.0)
-            two = (rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN), 1.0)
-            as_points = join(Point(*one), Point(*two))._triple()
-            as_lines = meet(Line(*one), Line(*two))._triple()
-            self.assertEqual(as_points, as_lines)
+            p = a_point(rng)
+            heading = Point.ideal(rng.uniform(0.0, math.pi))
+            line = join(p, heading)
+            worst_miss = max(worst_miss, distance(p, line))
+            worst_turn = max(worst_turn,
+                             abs(math.sin(direction_angle(line) - heading.angle)))
+        self.assertLess(worst_miss, 1e-9, f"worst miss {worst_miss:.3e}")
+        self.assertLess(worst_turn, 1e-12, f"worst turn {worst_turn:.3e}")
+
+    def test_two_directions_join_to_the_ideal_line(self):
+        self.assertTrue(same_line(join(Point.ideal(0.0), Point.ideal(1.0)),
+                                  IDEAL_LINE))
 
     def test_the_meet_of_two_joins_is_their_shared_point(self):
         rng = random.Random(4)
@@ -150,20 +246,37 @@ class TestDegeneracy(unittest.TestCase):
 
     def test_a_point_joined_to_itself(self):
         with self.assertRaises(Degenerate):
-            join(Point(3.0, 4.0), Point(3.0, 4.0))
+            join(Point.at(3.0, 4.0), Point.at(3.0, 4.0))
 
-    def test_a_point_joined_to_another_of_its_representatives(self):
-        for other in (Point(6.0, 8.0, 2.0), Point(-3.0, -4.0, -1.0),
-                      Point(0.03, 0.04, 0.01)):
+    def test_a_direction_joined_to_itself(self):
+        """Not an exact test, and it cannot be: the fold rounds.
+
+        ``Point.ideal(0.3 + pi)`` folds to 0.3 only to within a few bits, so
+        joining it to ``Point.ideal(0.3)`` has to compare angles against
+        PARALLEL_EPS. Over homogeneous coordinates the same case cancelled to
+        exactly zero.
+        """
+        for other in (Point.ideal(0.3), Point.ideal(0.3 + math.pi)):
             with self.subTest(other=other):
                 with self.assertRaises(Degenerate):
-                    join(Point(3.0, 4.0), other)
+                    join(Point.ideal(0.3), other)
+        gap = abs(Point.ideal(0.3 + math.pi).angle - 0.3)
+        self.assertGreater(gap, 0.0, "the fold was expected to round")
+        self.assertLess(gap, 1e-12)
+
+    def test_two_different_directions_do_join(self):
+        self.assertTrue(same_line(join(Point.ideal(0.3), Point.ideal(0.4)),
+                                  IDEAL_LINE))
 
     def test_a_line_met_with_itself(self):
         for other in (Line(1.0, -1.0, 0.0), Line(-2.0, 2.0, 0.0)):
             with self.subTest(other=other):
                 with self.assertRaises(Degenerate):
                     meet(Line(1.0, -1.0, 0.0), other)
+
+    def test_the_ideal_line_met_with_itself(self):
+        with self.assertRaises(Degenerate):
+            meet(IDEAL_LINE, Line(0.0, 0.0, -4.0))
 
     def test_the_ideal_line_has_no_one_direction(self):
         with self.assertRaises(Degenerate):
@@ -172,16 +285,15 @@ class TestDegeneracy(unittest.TestCase):
     def test_nearly_the_same_line_is_not_degenerate(self):
         """Left to the caller, which is the layer that knows the scale."""
         close = meet(Line(1.0, 0.0, 0.0), Line(1.0, 1e-12, 0.0))
-        self.assertFalse(is_ideal(close) and False)
         self.assertIsInstance(close, Point)
 
 
 class TestNoEquality(unittest.TestCase):
-    """The refusals that keep a representative from being mistaken for a value."""
+    """The refusals that keep floats from being compared as values."""
 
     def test_points_refuse_comparison(self):
         with self.assertRaises(TypeError) as caught:
-            Point(1.0, 2.0, 1.0) == Point(2.0, 4.0, 2.0)
+            Point.at(1.0, 2.0) == Point.at(1.0, 2.0)
         self.assertIn("same_point", str(caught.exception))
 
     def test_lines_refuse_comparison(self):
@@ -191,21 +303,34 @@ class TestNoEquality(unittest.TestCase):
 
     def test_inequality_too(self):
         with self.assertRaises(TypeError):
-            Point(1.0, 2.0) != Point(1.0, 2.0)
+            Point.at(1.0, 2.0) != Point.at(1.0, 2.0)
 
     def test_unhashable(self):
-        for value in (Point(1.0, 2.0), Line(1.0, 2.0, 3.0)):
+        for value in (Point.at(1.0, 2.0), Line(1.0, 2.0, 3.0)):
             with self.subTest(value=repr(value)):
                 with self.assertRaises(TypeError):
                     {value}
 
     def test_immutable(self):
         with self.assertRaises(Exception):
-            Point(1.0, 2.0).x = 9.0
+            Point.at(1.0, 2.0).x = 9.0
+
+    def test_two_routes_to_one_place_are_the_same_point_but_not_identical(self):
+        """Why == stays refused even though the representation is canonical."""
+        rng = random.Random(25)
+        differing = 0
+        for _ in range(ROUNDS):
+            centre, p, q = a_point(rng), a_point(rng), a_point(rng)
+            one = meet(join(centre, p), join(centre, q))
+            if (one.x, one.y) != (centre.x, centre.y):
+                differing += 1
+            self.assertTrue(same_point(one, centre))
+        self.assertGreater(differing, ROUNDS // 2,
+                           "exact coordinates should usually differ")
 
 
 class TestIdealPoints(unittest.TestCase):
-    """Infinity as ordinary arithmetic."""
+    """Infinity, as a direction with no place."""
 
     def test_parallels_meet_at_an_ideal_point(self):
         rng = random.Random(6)
@@ -229,48 +354,79 @@ class TestIdealPoints(unittest.TestCase):
             self.assertTrue(on_line(ideal, line))
             self.assertTrue(on_line(ideal, IDEAL_LINE))
 
+    def test_a_meets_direction_matches_the_lines(self):
+        rng = random.Random(26)
+        worst = 0.0
+        for _ in range(ROUNDS):
+            line = a_line(rng)
+            ideal = direction_of(line)
+            worst = max(worst, abs(math.sin(ideal.angle - direction_angle(line))))
+        self.assertLess(worst, 1e-15, f"worst {worst:.3e}")
+
     def test_no_ordinary_point_is_on_the_ideal_line(self):
         rng = random.Random(8)
         for _ in range(ROUNDS):
             self.assertEqual(distance(a_point(rng), IDEAL_LINE), math.inf)
+            self.assertFalse(on_line(a_point(rng), IDEAL_LINE))
+
+    def test_the_ideal_line_gives_the_other_lines_direction_either_way_round(self):
+        """The ideal line is parallel to everything, so it reaches that branch.
+
+        Its own normal is (0, 0), so reading the direction off it would give
+        atan2(0, 0) == 0 and claim every line runs along the horizon. The
+        guard has to hold whichever argument it arrives in.
+        """
+        line = Line(1.0, -1.0, 0.0)          # 45 degrees
+        for pair in ((line, IDEAL_LINE), (IDEAL_LINE, line)):
+            with self.subTest(order=repr(pair)):
+                found = meet(*pair)
+                self.assertTrue(is_ideal(found))
+                self.assertAlmostEqual(found.angle, math.pi / 4.0, places=12)
 
     def test_parallels_share_one_direction(self):
         first, second = Line(1.0, -1.0, 0.0), Line(1.0, -1.0, -7.0)
         self.assertTrue(same_point(direction_of(first), direction_of(second)))
 
-    def test_the_join_of_two_directions_is_the_ideal_line(self):
-        self.assertTrue(
-            same_line(join(Point(1.0, 1.0, 0.0), Point(1.0, -1.0, 0.0)),
-                      IDEAL_LINE))
+    def test_a_projectivity_carries_a_direction_to_a_place(self):
+        """The case nulls have to survive, and the reason join branches."""
+        centre = Point.at(0.0, 300.0)
+        source, target = Line(0.0, 1.0, 0.0), Line(1.0, -1.0, -400.0)
+        ideal = direction_of(source)
+        image = meet(join(ideal, centre), target)
+        self.assertFalse(is_ideal(image))
+        self.assertAlmostEqual(image.x, 700.0, places=9)
+        self.assertAlmostEqual(image.y, 300.0, places=9)
+        back = meet(join(image, centre), source)
+        self.assertTrue(same_point(back, ideal))
 
 
 class TestDistanceAndPredicates(unittest.TestCase):
     """Distances in coordinate units, and the tests built on them."""
 
     def test_a_known_distance(self):
-        # x - y - 7 = 0 passes 7/sqrt(2) from the origin.
+        # x - y - 7 = 0 passes 7/sqrt(2) from the centre.
         self.assertAlmostEqual(
-            distance(Point(0.0, 0.0), Line(1.0, -1.0, -7.0)),
+            distance(Point.at(0.0, 0.0), Line(1.0, -1.0, -7.0)),
             7.0 / math.sqrt(2.0), places=12)
 
-    def test_distance_does_not_depend_on_the_representative(self):
+    def test_distance_does_not_depend_on_the_lines_scale(self):
         rng = random.Random(9)
         for _ in range(ROUNDS):
             p, line = a_point(rng), a_line(rng)
             scale = rng.choice([-7.0, -1.0, 0.5, 3.0])
-            other = Point(p.x * scale, p.y * scale, p.w * scale)
-            self.assertAlmostEqual(distance(p, line), distance(other, line),
+            other = Line(line.a * scale, line.b * scale, line.c * scale)
+            self.assertAlmostEqual(distance(p, line), distance(p, other),
                                    places=9)
 
     def test_distance_is_unsigned(self):
         """The projective plane is not orientable; there is no side."""
         line = Line(0.0, 1.0, 0.0)
-        above, below = Point(0.0, 3.0), Point(0.0, -3.0)
+        above, below = Point.at(0.0, 3.0), Point.at(0.0, -3.0)
         self.assertEqual(distance(above, line), distance(below, line))
         self.assertGreaterEqual(distance(above, line), 0.0)
 
     def test_an_ideal_point_is_infinitely_far_from_an_ordinary_line(self):
-        self.assertEqual(distance(Point(1.0, 0.0, 0.0), Line(1.0, 0.0, -5.0)),
+        self.assertEqual(distance(Point.ideal(0.0), Line(1.0, 0.0, -5.0)),
                          math.inf)
 
     def test_a_direction_is_on_its_line_but_at_no_distance_from_it(self):
@@ -280,28 +436,15 @@ class TestDistanceAndPredicates(unittest.TestCase):
         self.assertEqual(distance(direction_of(line), line), math.inf)
 
     def test_an_ideal_point_is_on_the_ideal_line_at_no_distance(self):
-        self.assertTrue(on_line(Point(1.0, 1.0, 0.0), IDEAL_LINE))
-        self.assertEqual(distance(Point(1.0, 1.0, 0.0), IDEAL_LINE), 0.0)
-        self.assertFalse(on_line(Point(1.0, 1.0), IDEAL_LINE))
-
-    def test_two_parallels_still_give_a_distance_with_a_crossing_line(self):
-        """The best-conditioned pair is met, so the parallel pair is skipped.
-
-        Both lines run at 45 degrees seven units apart, and the third crosses
-        them; the three miss concurring by 7/sqrt(2), which is a far more
-        useful answer than the infinity that meeting the parallels would give.
-        """
-        first, second = Line(1.0, -1.0, 0.0), Line(1.0, -1.0, -7.0)
-        self.assertAlmostEqual(concurrence(first, second, Line(1.0, 1.0, 0.0)),
-                               7.0 / math.sqrt(2.0), places=12)
-        self.assertFalse(concurrent(first, second, Line(1.0, 1.0, 0.0)))
+        self.assertTrue(on_line(Point.ideal(0.7), IDEAL_LINE))
+        self.assertEqual(distance(Point.ideal(0.7), IDEAL_LINE), 0.0)
 
     def test_same_point_compares_places_and_directions(self):
-        self.assertTrue(same_point(Point(1.0, 2.0, 1.0), Point(2.0, 4.0, 2.0)))
-        self.assertFalse(same_point(Point(0.0, 0.0), Point(1.0, 0.0)))
-        self.assertTrue(same_point(Point(1.0, 1.0, 0.0), Point(-3.0, -3.0, 0.0)))
-        self.assertFalse(same_point(Point(1.0, 1.0, 0.0), Point(1.0, -1.0, 0.0)))
-        self.assertFalse(same_point(Point(1.0, 1.0, 0.0), Point(1.0, 1.0)))
+        self.assertTrue(same_point(Point.at(1.0, 2.0), Point.at(1.0, 2.0)))
+        self.assertFalse(same_point(Point.at(0.0, 0.0), Point.at(1.0, 0.0)))
+        self.assertTrue(same_point(Point.ideal(0.25), Point.ideal(0.25)))
+        self.assertFalse(same_point(Point.ideal(0.25), Point.ideal(1.25)))
+        self.assertFalse(same_point(Point.ideal(0.25), Point.at(1.0, 1.0)))
 
     def test_same_line_separates_angle_from_offset(self):
         self.assertTrue(same_line(Line(1.0, -1.0, 0.0), Line(-2.0, 2.0, 0.0)))
@@ -310,7 +453,7 @@ class TestDistanceAndPredicates(unittest.TestCase):
         self.assertTrue(same_line(IDEAL_LINE, Line(0.0, 0.0, -4.0)))
         self.assertFalse(same_line(IDEAL_LINE, Line(1.0, 0.0, 0.0)))
 
-    def test_same_line_still_separates_them_far_from_the_origin(self):
+    def test_same_line_still_separates_them_far_from_the_centre(self):
         """The case a single whole-triple test gets wrong.
 
         Two parallels a thousandth of a unit apart, a million units out. Their
@@ -318,20 +461,11 @@ class TestDistanceAndPredicates(unittest.TestCase):
         them is about 3.5e-12, well under any tolerance worth having — so one
         test on the triples would call them the same line. Two tests do not.
         """
-        base = Point(1e6, 1e6)
-        straight = join(base, Point(1e6 + 400.0, 1e6))
-        nudged = join(base, Point(1e6 + 400.0, 1e6 + 1e-3))
-        self.assertLess(_whole_triple_sine(straight, nudged), 1e-11)
+        base = Point.at(1e6, 1e6)
+        straight = join(base, Point.at(1e6 + 400.0, 1e6))
+        nudged = join(base, Point.at(1e6 + 400.0, 1e6 + 1e-3))
+        self.assertLess(whole_triple_sine(straight, nudged), 1e-11)
         self.assertFalse(same_line(straight, nudged))
-        self.assertTrue(parallel(straight, nudged) is False
-                        or not same_line(straight, nudged))
-
-    def test_rescaling_leaves_the_same_point(self):
-        rng = random.Random(10)
-        for _ in range(ROUNDS):
-            p = a_point(rng)
-            self.assertTrue(same_point(p, rescaled(p)))
-            self.assertLessEqual(max(abs(c) for c in rescaled(p)._triple()), 1.0)
 
 
 class TestProjectiveInvariance(unittest.TestCase):
@@ -345,11 +479,10 @@ class TestProjectiveInvariance(unittest.TestCase):
             line = join(p, q)
             m = a_transform(rng)
             dual = inverse_transpose(m)
-            moved_p = rescaled(Point(*matrix_times(m, p._triple())))
-            moved_q = rescaled(Point(*matrix_times(m, q._triple())))
+            moved_p = from_triple(matrix_times(m, to_triple(p)))
+            moved_q = from_triple(matrix_times(m, to_triple(q)))
             moved_line = rescaled(Line(*matrix_times(dual, line._triple())))
-            # Measured relative to the figure, since a transform rescales it.
-            size = max(1.0, abs(moved_p.x), abs(moved_p.y), abs(moved_p.w))
+            size = max(1.0, abs(moved_p.x), abs(moved_p.y))
             worst = max(worst,
                         distance(moved_p, moved_line) / size,
                         distance(moved_q, moved_line) / size)
@@ -359,12 +492,12 @@ class TestProjectiveInvariance(unittest.TestCase):
         rng = random.Random(12)
         for _ in range(ROUNDS):
             p, q = a_point(rng), a_point(rng)
-            m, dual = (lambda t: (t, inverse_transpose(t)))(a_transform(rng))
-            moved = lambda v, mm: rescaled(type(v)(*matrix_times(mm, v._triple())))
-            self.assertTrue(
-                same_line(moved(join(p, q), dual),
-                          join(moved(p, m), moved(q, m)),
-                          within=1e-6, angle=1e-9))
+            m = a_transform(rng)
+            dual = inverse_transpose(m)
+            moved = rescaled(Line(*matrix_times(dual, join(p, q)._triple())))
+            rebuilt = join(from_triple(matrix_times(m, to_triple(p))),
+                           from_triple(matrix_times(m, to_triple(q))))
+            self.assertTrue(same_line(moved, rebuilt, within=1e-6, angle=1e-9))
 
     def test_collinearity_is_preserved_but_distance_is_not(self):
         rng = random.Random(13)
@@ -377,12 +510,25 @@ class TestProjectiveInvariance(unittest.TestCase):
                 continue
             self.assertTrue(collinear(p, q, r))
             m = a_transform(rng)
-            moved = [rescaled(Point(*matrix_times(m, v._triple())))
+            moved = [from_triple(matrix_times(m, to_triple(v)))
                      for v in (p, q, r)]
             self.assertTrue(collinear(*moved, within=1e-6))
             if abs(separation(moved[0], moved[1]) - separation(p, q)) > 1e-6:
                 changed += 1
         self.assertGreater(changed, 150, "a transform should move distances")
+
+    def test_a_transform_can_send_a_direction_to_a_place(self):
+        """And the null has to survive the round trip."""
+        rng = random.Random(27)
+        sent = 0
+        for _ in range(500):
+            ideal = Point.ideal(rng.uniform(0.0, math.pi))
+            m = a_transform(rng)
+            moved = from_triple(matrix_times(m, to_triple(ideal)))
+            if not is_ideal(moved):
+                sent += 1
+        self.assertGreater(sent, 400,
+                           "most transforms should place an ideal point")
 
 
 class TestConcurrenceAndCollinearity(unittest.TestCase):
@@ -418,6 +564,53 @@ class TestConcurrenceAndCollinearity(unittest.TestCase):
         self.assertEqual(concurrence(*lines), 0.0)
         self.assertTrue(concurrent(*lines))
 
+    def test_two_parallels_still_give_a_distance_with_a_crossing_line(self):
+        """The best-conditioned pair is crossed, so the parallel pair is skipped."""
+        first, second = Line(1.0, -1.0, 0.0), Line(1.0, -1.0, -7.0)
+        self.assertAlmostEqual(concurrence(first, second, Line(1.0, 1.0, 0.0)),
+                               7.0 / math.sqrt(2.0), places=12)
+        self.assertFalse(concurrent(first, second, Line(1.0, 1.0, 0.0)))
+
+    def test_two_directions_and_a_place_are_not_collinear(self):
+        self.assertEqual(collinearity(Point.ideal(0.0), Point.ideal(1.0),
+                                      Point.at(3.0, 4.0)), math.inf)
+        self.assertFalse(collinear(Point.ideal(0.0), Point.ideal(1.0),
+                                   Point.at(3.0, 4.0)))
+
+    def test_a_direction_is_collinear_with_two_places_on_its_line(self):
+        p, q = Point.at(0.0, 0.0), Point.at(400.0, 400.0)
+        self.assertTrue(collinear(p, q, direction_of(join(p, q))))
+        self.assertFalse(collinear(p, q, Point.ideal(0.0)))
+
+    def test_a_duplicate_among_three_answers_rather_than_raising(self):
+        """What the conditioning choice earns on the point side.
+
+        Three points two of which are one point are collinear — joining that
+        pair would raise, so the distinct pair is joined instead. Same for
+        three lines two of which are one line.
+        """
+        p, q = Point.at(37.0, -11.0), Point.at(400.0, 390.0)
+        self.assertEqual(collinearity(p, p, q), 0.0)
+        self.assertTrue(collinear(p, p, q))
+        first, second = Line(1.0, -1.0, 0.0), Line(0.0, 1.0, -5.0)
+        self.assertEqual(concurrence(first, first, second), 0.0)
+        self.assertEqual(concurrence(first, Line(-2.0, 2.0, 0.0), second), 0.0)
+        self.assertTrue(concurrent(first, first, second))
+
+    def test_joining_the_closer_pair_loses_nothing_for_points(self):
+        """Why _best_points is not about conditioning, unlike _best_lines.
+
+        join hands its small differences to _as_line, which divides by the
+        largest of them and keeps the ratio; meet divides by a cancellation
+        instead. So near-coincident points are harmless and near-coincident
+        lines are not.
+        """
+        a = Point.at(1e6, 1e6)
+        b = Point.at(1e6 + 1e-7, 1e6 + 1e-7)
+        c = Point.at(1e6 + 400.0, 1e6 + 400.0)
+        self.assertEqual(distance(c, join(a, b)), 0.0)
+        self.assertEqual(collinearity(a, b, c), 0.0)
+
     def test_lines_in_general_position_do_not_concur(self):
         rng = random.Random(16)
         for _ in range(ROUNDS):
@@ -427,12 +620,10 @@ class TestConcurrenceAndCollinearity(unittest.TestCase):
 
     def test_concurrence_holds_up_when_two_lines_nearly_coincide(self):
         """Why the best-conditioned pair is chosen rather than the first two."""
-        centre = Point(37.0, -11.0)
-        far = join(centre, Point(400.0, 390.0))
-        near_a = join(centre, Point(-200.0, 0.0))
-        near_b = join(centre, Point(-200.0, 1e-7))
-        # near_a and near_b are nearly the same line; met with each other they
-        # would answer out of rounding noise.
+        centre = Point.at(37.0, -11.0)
+        far = join(centre, Point.at(400.0, 390.0))
+        near_a = join(centre, Point.at(-200.0, 0.0))
+        near_b = join(centre, Point.at(-200.0, 1e-7))
         self.assertLess(concurrence(near_a, near_b, far), CONCURRENT_EPS)
         self.assertTrue(concurrent(near_a, near_b, far))
 
@@ -447,9 +638,10 @@ class TestTheorems(unittest.TestCase):
         for _ in range(500):
             o = a_point(rng)
             a, b, c = (a_point(rng) for _ in range(3))
-            # a', b', c' further along the same three lines from o
+
             def along(v, t):
-                return Point(o.x + t * (v.x - o.x), o.y + t * (v.y - o.y))
+                return Point.at(o.x + t * (v.x - o.x), o.y + t * (v.y - o.y))
+
             a2, b2, c2 = (along(v, rng.uniform(1.4, 3.0)) for v in (a, b, c))
             try:
                 x = meet(join(a, b), join(a2, b2))
@@ -471,10 +663,12 @@ class TestTheorems(unittest.TestCase):
             hinge = meet(first, second)
             if is_ideal(hinge):
                 continue
+
             def on(line, t):
-                direction = direction_of(line)
-                return Point(hinge.x / hinge.w + t * direction.x,
-                             hinge.y / hinge.w + t * direction.y)
+                heading = direction_of(line)
+                return Point.at(hinge.x + t * math.cos(heading.angle),
+                                hinge.y + t * math.sin(heading.angle))
+
             a, b, c = (on(first, rng.uniform(-400, 400)) for _ in range(3))
             d, e, f = (on(second, rng.uniform(-400, 400)) for _ in range(3))
             try:
@@ -552,79 +746,50 @@ class TestTheorems(unittest.TestCase):
 
 
 class TestScale(unittest.TestCase):
-    """The two measurements that decided the module's shape."""
+    """What the representation does over a long chain, and across the plane."""
 
-    def test_an_unrescaled_chain_overflows_and_a_rescaled_one_does_not(self):
-        centre, other = Point(0.0, 300.0), Point(400.0, -200.0)
+    def test_a_long_chain_stays_bounded_and_tracks_exact_arithmetic(self):
+        """Dividing the weight out at every meet is what keeps this finite.
+
+        Homogeneous coordinates grow about 5e4 a step here and reach inf by
+        step 60 unless rescaled. Taking the place at every crossing holds the
+        coordinates to the size of the figure instead, for free.
+        """
+        centre, other = Point.at(0.0, 300.0), Point.at(400.0, -200.0)
         first, second = Line(0.0, 1.0, -50.0), Line(1.0, -1.0, 0.0)
-
-        def raw_cross(a, b):
-            return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-                    a[0] * b[1] - a[1] * b[0])
-
-        def raw_step(t):
-            t = raw_cross(raw_cross(t, centre._triple()), second._triple())
-            return raw_cross(raw_cross(t, other._triple()), first._triple())
-
-        t = (10.0, 50.0, 1.0)
-        for _ in range(70):
-            t = raw_step(t)
-        self.assertFalse(all(math.isfinite(c) for c in t),
-                         "unrescaled coordinates were expected to overflow")
-
-        p = Point(10.0, 50.0)
-        for _ in range(70):
-            p = meet(join(meet(join(p, centre), second), other), first)
-        self.assertTrue(all(math.isfinite(c) for c in p._triple()))
-        self.assertLessEqual(max(abs(c) for c in p._triple()), 1.0)
-
-    def test_a_rescaled_chain_tracks_exact_arithmetic(self):
-        centre, other = (0, 300, 1), (400, -200, 1)
-        first, second = (0, 1, -50), (1, -1, 0)
 
         def exact_cross(a, b):
             return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
                     a[0] * b[1] - a[1] * b[0])
 
-        truth = tuple(Fraction(c) for c in (10, 50, 1))
-        approx = Point(10.0, 50.0)
-        for _ in range(40):
-            truth = exact_cross(exact_cross(truth, tuple(map(Fraction, centre))),
-                                tuple(map(Fraction, second)))
-            truth = exact_cross(exact_cross(truth, tuple(map(Fraction, other))),
-                                tuple(map(Fraction, first)))
-            approx = meet(
-                join(meet(join(approx, Point(0.0, 300.0)), Line(1.0, -1.0, 0.0)),
-                     Point(400.0, -200.0)),
-                Line(0.0, 1.0, -50.0))
-        exact_x = float(truth[0] / truth[2])
-        self.assertAlmostEqual(place(approx)[0], exact_x, delta=1e-9)
+        truth = (Fraction(10), Fraction(50), Fraction(1))
+        p = Point.at(10.0, 50.0)
+        for _ in range(200):
+            truth = exact_cross(
+                exact_cross(truth, (Fraction(0), Fraction(300), Fraction(1))),
+                (Fraction(1), Fraction(-1), Fraction(0)))
+            truth = exact_cross(
+                exact_cross(truth, (Fraction(400), Fraction(-200), Fraction(1))),
+                (Fraction(0), Fraction(1), Fraction(-50)))
+            p = meet(join(meet(join(p, centre), second), other), first)
+            self.assertFalse(is_ideal(p))
+            self.assertLess(abs(p.x), 1e4, "coordinates should stay bounded")
+        self.assertAlmostEqual(p.x, float(truth[0] / truth[2]), delta=1e-9)
 
     def test_an_angle_does_not_move_with_the_figure_but_an_offset_does(self):
         """Why PARALLEL_EPS may be a constant and same_line needs two tests."""
         angles, coincidences = [], []
         for shift in (0.0, 1e2, 1e4, 1e6):
-            base = Point(shift, shift)
-            straight = join(base, Point(shift + 400.0, shift))
-            tilted = join(base, Point(shift + 400.0, shift + 400.0 * 1e-6))
-            nudged = join(base, Point(shift + 400.0, shift + 1e-3))
+            base = Point.at(shift, shift)
+            straight = join(base, Point.at(shift + 400.0, shift))
+            tilted = join(base, Point.at(shift + 400.0, shift + 400.0 * 1e-6))
+            nudged = join(base, Point.at(shift + 400.0, shift + 1e-3))
             angles.append(parallelism(straight, tilted))
-            whole = _whole_triple_sine(straight, nudged)
-            coincidences.append(whole)
+            coincidences.append(whole_triple_sine(straight, nudged))
         self.assertLess(max(angles) - min(angles), 1e-12,
                         f"the angle moved: {angles}")
         self.assertGreater(max(coincidences) / min(coincidences), 1e4,
                            f"the whole-triple sine should move: {coincidences}")
-
-
-def _whole_triple_sine(first: Line, second: Line) -> float:
-    """The test same_line deliberately does not use. See its docstring."""
-    def norm(t):
-        return math.sqrt(sum(c * c for c in t))
-    a, b = first._triple(), second._triple()
-    product = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-               a[0] * b[1] - a[1] * b[0])
-    return norm(product) / (norm(a) * norm(b))
 
 
 if __name__ == "__main__":

@@ -16,9 +16,15 @@ Qt.**
 
 ## Geometry
 
-A point is three numbers, a line is three numbers, and the join of two points
-is the same arithmetic as the meet of two lines. Duality is not an analogy
-here but one function called twice, and a point at infinity is one whose
-weight is zero rather than a case to handle.
+One infinite plane with a centre at `(0, 0)`, and the centre is bookkeeping
+rather than geometry: a chart coordinates are written in, which nothing in the
+console language names or can. Projectively there is no centre to the plane,
+so a construction wanting an origin adds a point and uses that.
+
+A point is `(x, y, angle)`. An ordinary point has numbers for `x` and `y` and
+a bearing in `[0, 2π)` derived from them; an ideal point — a point at infinity
+— has `None` for both and carries only the direction it stands for, folded
+into `[0, π)` because a direction has no side. A line is `(a, b, c)`, still
+given up to scale.
 
 ::: prism.model.geometry
