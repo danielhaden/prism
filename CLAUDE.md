@@ -437,6 +437,8 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(format <element> -default)`,
   `(move-snapped-point <point> <fraction>)`,
   `(segment <line> <point> <point>)`, `(segment <line> -full)`,
+  `(segment <segment>)`, `(segment-on <line> <point> <point>)`,
+  `(add-range <segment> <count>)`,
   `(draw-triangle <p> <p> <p>)`, `(ls [-points|-lines])`, `(range <from>
   <to> <step>)`, `(help)`.
 - **Numbers are values**, not only element names: `(list …)` gathers them,
@@ -451,6 +453,46 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   `(range …)` includes **both ends** (tolerance 1e-9 on the count, or 9/10
   by tenths from 2/10 stops one short), ignores the step's sign, walks
   either direction, and caps at `RANGE_LIMIT` (200).
+- **Segments: `(segment …)` draws, `(segment-on …)` names.** The two words
+  differ by `-on` because they are the same part of the same line — the
+  drawing of it, and the thing itself. `Segment` is a value class beside
+  `Perspectivity`/`Projectivity`, holding the **points** rather than their
+  positions, so it follows its ends as they move; `(define s (segment-on …))`
+  names it, `(segment s)` draws it, `_as_segment()` also accepts a line whose
+  drawing is already cut down (`segment_ends()`), so `(add-range L1 10)` works
+  after `(segment L1 P1 P2)`. Reusing `(segment …)` itself as the value former
+  was rejected: it would force a drawing change on anyone who only wanted to
+  name a span, and would change an existing form's return type.
+- **A named value must be added in four places or it misbehaves quietly.**
+  `Segment` cost edits to `_render`/`_element_name`/`_describe` (so it reads
+  back as `(segment-on L1 P1 P2)` rather than a Python repr), `_form_define`
+  (so `.name` is set and messages can say "s can't be used"), `_surviving()`
+  (**the one that bites**: anything not in that pass-through tuple falls to
+  `_on_canvas()`, which calls `shiboken6.isValid()` on a plain Python object)
+  and `NON_RECORDING` (it builds nothing, so a script must not keep it as a
+  step). `ElementsPanel._describe_value` is a fifth, and `Projectivity` had
+  been missing from it — both now render through `described()`.
+- **`(add-range <segment> <n>)` places n points *between* the ends**, cutting
+  the segment into n+1 equal steps. Not n steps: the ends are already points,
+  so including them would stack a duplicate on each — PB-4's complaint,
+  arrived at from the other direction. Even spacing is Euclidean along the
+  line and the docs say so outright; it is the division
+  `(point <line> <fraction>)` already measures in, not a projective claim.
+  The placing goes through `CanvasScene.add_points_along()`, which recomputes
+  crossings and commits undo **once** at the end, as `add_projectivity()`
+  does: the sweep is over every pair of lines, so doing it per point is what
+  made a long range slow, and per-point `commit_undo` would make one range
+  twenty things to undo.
+- **Two guards were written and then deleted for being unreachable.** A
+  `start is end` check in `_segment_of` (`_flatten` keeps each element once,
+  so `(segment-on L1 P1 P1)` arrives as *one* point and is turned away for
+  being one rather than two) and a `len(placed) != count` check in
+  `_form_add_range` (the fractions have just been measured, so
+  `add_points_along` cannot come back short). Both were caught by the
+  harness, not by reading. Two *distinct* points in the same place is the
+  real case, and it is refused where it matters, in `(add-range …)`.
+- **`_as_count()` now takes `noun` and `limit`**, so the pencil and the range
+  share it; `ADD_RANGE_LIMIT` is 200, as `(range …)`'s is.
 - **`_angle_or_none()` must not evaluate its argument.** `(add-line …)`
   picks its form from the first argument, and the points branch evaluates
   that argument again — so evaluating it to test for a number would place

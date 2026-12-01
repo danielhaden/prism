@@ -707,6 +707,100 @@ vice versa: a line is cut down one way or the other, never both.
 `-full` puts the whole line back, and is what the canvas's **Show Full Line**
 writes. Deleting either bounding point does the same thing.
 
+A segment you have **named** can be handed over whole, which is the same cut
+said the short way:
+
+```
+(define s (segment-on L1 P1 P2))
+(segment s)                     # draw only that part of L1
+```
+
+### `(segment-on <line> <point> <point>)`
+
+The same part of the same line, as a **value**. Nothing is drawn.
+
+```
+(segment-on L1 P1 P2)                 # by id
+(segment-on L1 A B)                   # by label
+(define s (segment-on L1 A B))        # named, to use more than once
+```
+
+`(segment L1 A B)` *draws* the part between A and B; `(segment-on L1 A B)` *is*
+that part. The words are the same in the same order, because they name the same
+thing; the `-on` is what says it is the part rather than the drawing of it.
+
+The two **points** are kept, not where they are, so a segment follows its ends
+as they move — slide A along L1 and the segment is the shorter one it now
+bounds. Both ends have to be on the line, by the same test
+[`(segment …)`](#segment-line-point-point) uses: a point merely near the line
+bounds nothing, and a fraction measured to it would be measured to its shadow
+on the line instead.
+
+A name outlives what it holds. Delete an end and the segment says which part
+went, when you come to use it:
+
+```
+> (add-range s 10)
+s can't be used: the point it runs to is no longer on the canvas.
+```
+
+### `(add-range <segment> <count>)`
+
+Put points along a segment, evenly spaced.
+
+```
+(add-range (segment-on L1 A B) 10)    # ten points between A and B
+(add-range s 10)                      # a segment already named
+(add-range L1 10)                     # a line already drawn as a segment
+```
+
+The points go **between** the ends, not on them. The ends are already points,
+and a second point stacked on one would be a duplicate nothing points at — so
+*n* points cut the segment into *n+1* equal steps, and the whole range, the two
+ends and the *n* between them, comes out evenly spaced.
+
+```
+> (point L1 1/6)
+P1  (-400.0, 0.0)  [on-line]
+> (point L1 5/6)
+P2  (400.0, 0.0)  [on-line]
+> (add-range (segment-on L1 P1 P2) 10)
+(P3 P4 P5 P6 P7 P8 P9 P10 P11 P12)
+```
+
+They come back in order from the end the segment was named from, so naming the
+ends the other way round gives them back the other way round. Each one is
+anchored to the line, exactly as [`(point <line>
+<fraction>)`](#point-line-fraction) leaves it — it slides along the line when
+dragged, and the figure knows it is on the line, so `(points-on L1)` finds it.
+
+The whole range is **one action**: one ++ctrl+z++ takes it back, and the canvas
+is swept for crossings once at the end rather than once per point.
+
+Being a list, it feeds straight into anything that takes one:
+
+```
+(format (add-range s 10) 4 crimson)   # the new points, all at once
+(join (add-range s 3))                # and every line between them
+```
+
+!!! note "Evenly spaced, along the line"
+    Equal spacing is not a projective property: a projectivity carries this
+    range to one that is not evenly spaced, which is rather the point of the
+    subject. What `(add-range …)` gives is the even division
+    `(point <line> <fraction>)` already measures in, done in one command
+    instead of ten — a ruler to carry across, not a claim about the geometry.
+
+A line drawn whole is not a segment and says so, rather than picking a part of
+it to mean:
+
+```
+> (add-range L1 10)
+L1 is drawn whole, so no one part of it is the segment. Name the two ends —
+(segment-on L1 <point> <point>) — or cut the drawing down to them first with
+(segment L1 <point> <point>).
+```
+
 ### `(rm <element>)`
 
 Remove a point or a line from the canvas.

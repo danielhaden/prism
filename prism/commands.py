@@ -60,6 +60,64 @@ class Lambda:
         return f"<Lambda {self.name or '?'}({', '.join(self.params)})>"
 
 
+class Segment:
+    """The part of a line between two of its points, as a value.
+
+    Not a drawing. ``(segment …)`` cuts a line's drawing down to this part;
+    this is the part itself, named so it can be measured along and handed
+    about. The two **points** are kept rather than where they are, so a
+    segment follows its ends as they move — the same way the drawn segment
+    does.
+
+    A projective line is a closed curve, so two points on it bound *two*
+    parts rather than one. The part meant here is the one between them along
+    the line's span across the reference frame, because that span is what
+    :meth:`~prism.canvas.scene.CanvasScene.fraction_along_line` measures and
+    so the only one the console can name positions in.
+    """
+
+    def __init__(
+        self,
+        line: LineItem,
+        start: PointItem,
+        end: PointItem,
+        name: str = None,
+    ):
+        """
+        Args:
+            line: The line the segment lies on.
+            start: The point it runs from.
+            end: The point it runs to.
+            name: Set by ``(define …)``, so messages can name it.
+        """
+        self.line = line
+        self.start = start
+        self.end = end
+        #: Set by ``(define …)``, so messages can name it.
+        self.name = name
+
+    def ends(self) -> tuple:
+        """The two bounding points, in the order they were named."""
+        return (self.start, self.end)
+
+    def described(self, name: Callable) -> str:
+        """How it reads back, in the form it would be typed in.
+
+        Args:
+            name: Gives an element's console name, e.g. ``L1``.
+
+        Returns:
+            The text, as one form.
+        """
+        return (
+            f"(segment-on {name(self.line)} {name(self.start)} "
+            f"{name(self.end)})"
+        )
+
+    def __repr__(self) -> str:
+        return f"<Segment {self.name or '?'} on {self.line!r}>"
+
+
 class Perspectivity:
     """A range on one line carried from a point onto another line.
 
@@ -232,6 +290,8 @@ class CommandInterpreter:
             "hide": self._form_hide,
             "show": self._form_show,
             "segment": self._form_segment,
+            "segment-on": self._form_segment_on,
+            "add-range": self._form_add_range,
             "label": self._form_label,
             "format": self._form_format,
             "list": self._form_list,
@@ -269,6 +329,7 @@ class CommandInterpreter:
         "ls", "help", "points", "lines", "meets", "lines-through", "points-on",
         "points-off", "diff", "without", "intersect", "take", "last", "lambda",
         "range", "find", "book", "perspectivity", "projectivity",
+        "segment-on",
     }
 
     def execute(self, text: str) -> str:
@@ -391,10 +452,10 @@ class CommandInterpreter:
         with an error from deep inside Qt.
         """
         value = self._variables[name]
-        if isinstance(value, (Lambda, Projectivity)):
+        if isinstance(value, (Lambda, Projectivity, Segment)):
             # Like a lambda, this is checked when it runs, not when it is
-            # looked up: (perspectivity …) holds elements, and saying so at
-            # the point of use names which one went.
+            # looked up: (perspectivity …) and (segment-on …) hold elements,
+            # and saying so at the point of use names which one went.
             return value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value  # a number has nothing on the canvas to outlive
@@ -509,6 +570,8 @@ class CommandInterpreter:
         if isinstance(value, Lambda):
             return value.name or value.described()
         if isinstance(value, Projectivity):
+            return value.name or value.described(self._element_name)
+        if isinstance(value, Segment):
             return value.name or value.described(self._element_name)
         if isinstance(value, (PointItem, LineItem)):
             return self._element_name(value)
@@ -818,6 +881,14 @@ class CommandInterpreter:
             "                              between two points on it, and\n"
             "                              follow them as they move\n"
             "  (segment <line> -full)      draw the whole line again\n"
+            "  (segment-on <line> <p> <p>) that same part as a **value**,\n"
+            "                              drawing nothing: name it and\n"
+            "                              measure along it. (segment <seg>)\n"
+            "                              then draws it\n"
+            "  (add-range <segment> <n>)   n points evenly spaced between\n"
+            "                              the segment's ends, anchored to\n"
+            "                              its line; the ends are already\n"
+            "                              points, so they are not repeated\n"
             "  (draw-triangle <p> <p> <p>) the three sides joining three\n"
             "                              points (or a list of three)\n"
             "  (draw-cevians <tri> <line>) from each crossing on the line,\n"
@@ -1127,29 +1198,35 @@ class CommandInterpreter:
             )
         return lines
 
-    def _as_count(self, argument) -> int:
-        """A whole number of lines, within :data:`PENCIL_LIMIT`.
+    def _as_count(
+        self, argument, noun: str = "lines", limit: int = None
+    ) -> int:
+        """A whole number of things to make, within a limit.
 
         Args:
             argument: The count, or a form yielding one.
+            noun: What is being counted, for the messages.
+            limit: The most that may be asked for; :data:`PENCIL_LIMIT` by
+                default, which is what a pencil wants.
 
         Returns:
             The count.
         """
+        cap = self.PENCIL_LIMIT if limit is None else limit
         value = self._value(argument)
         number = parse_fraction(value)
         if number is None:
             raise CommandError(
-                f"Couldn't read {value!r} as a number of lines."
+                f"Couldn't read {value!r} as a number of {noun}."
             )
         if number != int(number):
             raise CommandError(
-                f"A pencil has a whole number of lines (got {number:g})."
+                f"That takes a whole number of {noun} (got {number:g})."
             )
         count = int(number)
-        if count < 1 or count > self.PENCIL_LIMIT:
+        if count < 1 or count > cap:
             raise CommandError(
-                f"Draw between 1 and {self.PENCIL_LIMIT} lines (got {count})."
+                f"Ask for between 1 and {cap} {noun} (got {count})."
             )
         return count
 
@@ -2350,9 +2427,24 @@ class CommandInterpreter:
 
         ``(segment L1 -full)`` puts the whole line back, which is the one
         thing the ``-full`` flag is for.
+
+        A segment named with :meth:`_form_segment_on` can be handed over
+        whole — ``(segment s)`` — which is the same cut said the short way.
         """
         if not args:
             raise CommandError(_SEGMENT_USAGE)
+        if len(args) == 1:
+            # The one-argument form is a segment or nothing: a bare line has
+            # no part named yet. Coerced from the value already in hand, so
+            # a creating form passed here runs once rather than twice.
+            segment = self._value(args[0])
+            if not isinstance(segment, Segment):
+                raise CommandError(_SEGMENT_USAGE)
+            self._segment_still_there(segment)
+            self.scene.segment_between(
+                segment.line, segment.start, segment.end
+            )
+            return segment.line
         line = self._as_line(args[0])
         if len(args) == 2:
             flag = self._value(args[1])
@@ -2378,6 +2470,192 @@ class CommandInterpreter:
                 )
         self.scene.segment_between(line, points[0], points[1])
         return line
+
+    def _form_segment_on(self, args) -> "Segment":
+        """``(segment-on L1 P1 P2)`` — the part of L1 between two of its points.
+
+        A **value**, where :meth:`_form_segment` is a drawing: the canvas is
+        not touched, and what comes back can be named, measured along, and
+        handed to the forms that take a segment::
+
+            (define s (segment-on L1 P1 P2))
+            (add-range s 10)    ten points evenly spaced along it
+            (segment s)         now draw only that part of L1
+
+        The same words in the same order as ``(segment L1 P1 P2)``, because
+        it names the same part of the same line; the ``-on`` is what says it
+        is the part rather than the drawing of it.
+
+        Both ends must be on the line, which is the check worth having: a
+        point merely near it bounds nothing, and the fraction measured to it
+        would be measured to its shadow on the line instead.
+
+        Returns:
+            The segment.
+        """
+        if not args:
+            raise CommandError(_SEGMENT_ON_USAGE)
+        line = self._as_line(args[0])
+        points = self._flatten(args[1:], PointItem, "point")
+        if len(points) != 2:
+            raise CommandError(
+                f"A segment runs between two points, and that gave "
+                f"{_count(len(points), 'point')}.\n" + _SEGMENT_ON_USAGE
+            )
+        return self._segment_of(line, points[0], points[1])
+
+    def _segment_of(self, line, start, end) -> "Segment":
+        """A segment of a line, with both ends checked to be on it.
+
+        One point named as both ends needs no check: :meth:`_flatten` keeps
+        each element once, so ``(segment-on L1 P1 P1)`` arrives as a single
+        point and is turned away for being one rather than two. Two
+        *distinct* points in the same place do make a segment — a legitimate
+        thing to name — and it is ranging along it that is impossible, which
+        :meth:`_form_add_range` says at the point it matters.
+
+        Args:
+            line: The line it lies on.
+            start: The point it runs from.
+            end: The point it runs to.
+
+        Returns:
+            The segment.
+        """
+        for point in (start, end):
+            if not line.passes_through(point):
+                raise CommandError(
+                    f"{self._point_name(point)} isn't on "
+                    f"{self._line_name(line)}, so there is no part of the "
+                    "line it could bound. Put it on the line first — "
+                    f"(point {self._line_name(line)} <fraction>) places one "
+                    "there, and a crossing is already on both its lines."
+                )
+        return Segment(line, start, end)
+
+    #: Most points one (add-range …) will place. Past this a range is a
+    #: stripe rather than points you could name one of.
+    ADD_RANGE_LIMIT = 200
+
+    def _form_add_range(self, args) -> list:
+        """``(add-range <segment> 10)`` — points evenly spaced along a segment.
+
+        A range of points, in Coxeter's sense, written down::
+
+            (add-range (segment-on L1 P1 P2) 10)
+            (add-range s 10)                      a segment already named
+
+        The points go **between** the ends, not on them: the ends are already
+        points, and a second point on top of one would be a duplicate nothing
+        points at. So *n* points cut the segment into *n+1* equal steps, and
+        the whole range — the two ends and the *n* between them — comes out
+        evenly spaced.
+
+        "Evenly" is along the line, which is as far as it goes: equal spacing
+        is not a projective property, and nothing here claims it is. What the
+        form gives is the even division ``(point <line> <fraction>)`` already
+        measures in, done in one command instead of ten.
+
+        Each point is anchored to the line, exactly as ``(point <line>
+        <fraction>)`` leaves it, so it slides along the line and the figure
+        knows it is on it. They are placed in one action: one undo step, and
+        one sweep for crossings at the end rather than one per point.
+
+        Args:
+            args: The segment, and how many points to place along it.
+
+        Returns:
+            The new points, in order from the end the segment was named
+                from, so they compose — ``(join (add-range s 3))``.
+        """
+        if len(args) != 2:
+            raise CommandError(_ADD_RANGE_USAGE)
+        segment = self._as_segment(args[0])
+        count = self._as_count(args[1], "points", self.ADD_RANGE_LIMIT)
+        line = segment.line
+        at = [
+            self.scene.fraction_along_line(line, end.center())
+            for end in segment.ends()
+        ]
+        if any(fraction is None for fraction in at):
+            raise CommandError(
+                f"{self._line_name(line)} doesn't cross the canvas, so there "
+                "is no span along it to space points out in."
+            )
+        start, stop = at
+        if start == stop:
+            raise CommandError(
+                f"{self._point_name(segment.start)} and "
+                f"{self._point_name(segment.end)} are in the same place on "
+                f"{self._line_name(line)}, so there is nothing between them "
+                "to space points out in."
+            )
+        step = (stop - start) / (count + 1)
+        # The fractions are already known to mean places, having just been
+        # measured, so add_points_along cannot come back short of them.
+        return self.scene.add_points_along(
+            line, [start + index * step for index in range(1, count + 1)]
+        )
+
+    def _as_segment(self, argument) -> "Segment":
+        """An argument as a segment: one already named, or a line drawn as one.
+
+        A line whose drawing has been cut down by :meth:`_form_segment`
+        remembers its two ends, so it *is* a segment and reads as one here.
+        A line drawn whole is not, and says so rather than picking a part of
+        it to mean.
+
+        Args:
+            argument: A segment, or a line drawn as a segment.
+
+        Returns:
+            The segment.
+        """
+        value = self._one(self._value(argument), "segment")
+        if isinstance(value, str):
+            # Resolved from the value in hand rather than by evaluating the
+            # argument again, so nothing nested here runs twice.
+            value = self.resolve_element(value)
+        if isinstance(value, Segment):
+            self._segment_still_there(value)
+            return value
+        if isinstance(value, LineItem):
+            ends = value.segment_ends()
+            if ends is None:
+                raise CommandError(
+                    f"{self._line_name(value)} is drawn whole, so no one "
+                    "part of it is the segment. Name the two ends — "
+                    f"(segment-on {self._line_name(value)} <point> <point>) "
+                    "— or cut the drawing down to them first with (segment "
+                    f"{self._line_name(value)} <point> <point>)."
+                )
+            return self._segment_of(value, ends[0], ends[1])
+        raise CommandError(
+            f"Expected a segment, got {self._describe(value)}.\n"
+            + _SEGMENT_ON_USAGE
+        )
+
+    def _segment_still_there(self, segment: "Segment") -> None:
+        """Refuse a segment whose line or ends have left the canvas.
+
+        A name outlives what it was built from, so a segment can be held
+        after an end is deleted. Saying which part went beats an error from
+        inside Qt.
+
+        Args:
+            segment: The segment about to be used.
+        """
+        named = segment.name or "that segment"
+        for item, role in (
+            (segment.line, "the line it lies on"),
+            (segment.start, "the point it runs from"),
+            (segment.end, "the point it runs to"),
+        ):
+            if not _on_canvas(item):
+                raise CommandError(
+                    f"{named} can't be used: {role} is no longer on the "
+                    "canvas."
+                )
 
     def _form_list(self, args) -> list:
         """``(list P1 P2 L1)`` — gather elements, or numbers, into a list."""
@@ -2434,7 +2712,7 @@ class CommandInterpreter:
         if parse_fraction(name) is not None:
             raise CommandError(f"{name!r} is a number, not a name.")
         value = self._value(args[1])
-        if isinstance(value, (Lambda, Projectivity)):
+        if isinstance(value, (Lambda, Projectivity, Segment)):
             value.name = name
         elif isinstance(value, str):
             # A number is a value like any other now that (list …) and
@@ -2637,6 +2915,8 @@ class CommandInterpreter:
             return value.described()
         if isinstance(value, Projectivity):
             return value.described(self._element_name)
+        if isinstance(value, Segment):
+            return value.described(self._element_name)
         if isinstance(value, float):
             return _number_text(value)
         if isinstance(value, PointItem):
@@ -2656,6 +2936,8 @@ class CommandInterpreter:
         if isinstance(item, Lambda):
             return item.name or item.described()
         if isinstance(item, Projectivity):
+            return item.name or item.described(self._element_name)
+        if isinstance(item, Segment):
             return item.name or item.described(self._element_name)
         return str(item)
 
@@ -2733,6 +3015,23 @@ _SEGMENT_USAGE = (
     "Usage: (segment <line> <point> <point>)  draw only the part between\n"
     "   or: (segment <line> -full)            draw the whole line again\n"
     "  e.g. (segment L1 P2 P3), or (segment L1 (meets L1 (list L2 L3)))"
+)
+
+#: Shown whenever (segment-on ...) can't read its arguments. It names the
+#: drawing form too, since the two differ by that one word.
+_SEGMENT_ON_USAGE = (
+    "Usage: (segment-on <line> <point> <point>)  the part between them,\n"
+    "                                            as a value\n"
+    "  e.g. (define s (segment-on L1 P1 P2)), then (add-range s 10)\n"
+    "  To draw only that part, (segment <line> <point> <point>)."
+)
+
+#: Shown whenever (add-range ...) can't read its arguments.
+_ADD_RANGE_USAGE = (
+    "Usage: (add-range <segment> <count>)  count points evenly spaced\n"
+    "                                      between the segment's ends\n"
+    "  e.g. (add-range (segment-on L1 P1 P2) 10)\n"
+    "  A line already drawn as a segment counts as one: (add-range L1 10)."
 )
 
 #: Shown whenever (label ...) is called with arguments it can't read.

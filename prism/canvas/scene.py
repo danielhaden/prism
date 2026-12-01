@@ -745,6 +745,38 @@ class CanvasScene(QGraphicsScene):
         self.commit_undo()
         return point
 
+    def add_points_along(self, line: LineItem, fractions: list) -> list:
+        """Add a point at each of several fractions along a line.
+
+        What :meth:`add_point_on_line` does, done for a whole range at once.
+        The crossings are recomputed and the undo step taken **once** at the
+        end rather than per point, so a range of twenty points is one action
+        to undo and one sweep of the canvas rather than twenty of each; the
+        sweep is over every pair of lines, so doing it per point is what
+        makes a long range slow.
+
+        Args:
+            line: The line to place them on.
+            fractions: Positions along the line's span, measured as
+                :meth:`position_along_line` does.
+
+        Returns:
+            The new points, in the order the fractions were given, each
+                anchored to the line; empty if the line doesn't cross the
+                frame, since there is then no span to measure along.
+        """
+        if self.position_along_line(line, 0.0) is None:
+            return []  # no span across the frame, so no fraction means a place
+        placed = []
+        for fraction in fractions:
+            point = self.add_point(self.position_along_line(line, fraction))
+            point.set_anchor_line(line)
+            placed.append(point)
+        if placed:
+            self.recompute_intersections()
+            self.commit_undo()
+        return placed
+
     def position_along_line(
         self, line: LineItem, fraction: float
     ) -> QPointF | None:

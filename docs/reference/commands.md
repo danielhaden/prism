@@ -11,9 +11,12 @@ in a dict, so adding a new one is a small, local change.
 
 ## Values
 
-What a form can hand back besides an element: a function, and a projectivity.
+What a form can hand back besides an element: a function, a segment, and a
+projectivity.
 
 ::: prism.commands.Lambda
+
+::: prism.commands.Segment
 
 ::: prism.commands.Perspectivity
 
