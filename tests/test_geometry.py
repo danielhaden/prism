@@ -30,6 +30,8 @@ from prism.model.geometry import (
     direction_angle,
     direction_of,
     distance,
+    ideal_point,
+    ideal_point_degrees,
     is_ideal,
     join,
     meet,
@@ -37,6 +39,7 @@ from prism.model.geometry import (
     parallel,
     parallelism,
     place,
+    point_at,
     rescaled,
     same_line,
     same_point,
@@ -181,6 +184,74 @@ class TestTheRepresentation(unittest.TestCase):
 
     def test_the_centre_has_no_bearing_and_zero_stands_in(self):
         self.assertEqual(Point.at(0.0, 0.0).angle, 0.0)
+
+
+class TestTheConstructors(unittest.TestCase):
+    """The two ways of naming a point, and what each refuses."""
+
+    def test_a_place_in_absolute_coordinates(self):
+        rng = random.Random(28)
+        for _ in range(ROUNDS):
+            x, y = rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN)
+            p = point_at(x, y)
+            self.assertEqual(place(p), (x, y))
+            self.assertFalse(is_ideal(p))
+            self.assertAlmostEqual(p.angle, math.atan2(y, x) % TURN, places=15)
+
+    def test_a_direction_in_radians_and_in_degrees(self):
+        for degrees in (0.0, 1.0, 30.0, 45.0, 89.9, 120.0, 179.0):
+            with self.subTest(degrees=degrees):
+                self.assertTrue(same_point(ideal_point_degrees(degrees),
+                                           ideal_point(math.radians(degrees))))
+
+    def test_degrees_fold_at_a_straight_angle(self):
+        """A direction has no side, so 225 and 45 name one point."""
+        for degrees, folded in ((180.0, 0.0), (225.0, 45.0), (-45.0, 135.0),
+                                (360.0, 0.0), (540.0, 0.0)):
+            with self.subTest(degrees=degrees):
+                self.assertTrue(same_point(ideal_point_degrees(degrees),
+                                           ideal_point_degrees(folded)))
+                self.assertTrue(0.0 <= ideal_point_degrees(degrees).angle
+                                < math.pi)
+
+    def test_the_functions_and_the_classmethods_agree(self):
+        rng = random.Random(29)
+        for _ in range(ROUNDS):
+            x, y = rng.uniform(-SPAN, SPAN), rng.uniform(-SPAN, SPAN)
+            self.assertEqual(place(point_at(x, y)), place(Point.at(x, y)))
+            radians = rng.uniform(-10.0, 10.0)
+            self.assertEqual(ideal_point(radians).angle,
+                             Point.ideal(radians).angle)
+
+    def test_an_infinite_coordinate_is_not_a_point_at_infinity(self):
+        """The mistake this pair of functions invites, refused with a pointer."""
+        for bad in ((math.inf, 0.0), (0.0, -math.inf), (math.nan, 1.0),
+                    (1.0, math.nan), (math.inf, math.inf)):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as caught:
+                    point_at(*bad)
+                self.assertIn("ideal_point", str(caught.exception))
+
+    def test_a_direction_has_to_be_a_number(self):
+        for bad in (math.inf, -math.inf, math.nan):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    ideal_point(bad)
+                with self.assertRaises(ValueError):
+                    ideal_point_degrees(bad)
+
+    def test_a_direction_joins_a_place_into_a_line_running_that_way(self):
+        """What the two constructors are for, used together."""
+        line = join(point_at(3.0, 4.0), ideal_point_degrees(0.0))
+        self.assertTrue(on_line(point_at(3.0, 4.0), line))
+        self.assertTrue(on_line(point_at(-500.0, 4.0), line))
+        self.assertFalse(on_line(point_at(3.0, 5.0), line))
+        self.assertAlmostEqual(direction_angle(line), 0.0, places=12)
+
+    def test_a_vertical_through_the_centre(self):
+        line = join(point_at(0.0, 0.0), ideal_point_degrees(90.0))
+        self.assertTrue(on_line(point_at(0.0, 1000.0), line))
+        self.assertAlmostEqual(direction_angle(line), math.pi / 2.0, places=12)
 
 
 class TestJoinAndMeet(unittest.TestCase):

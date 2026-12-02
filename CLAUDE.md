@@ -461,8 +461,26 @@ measured. The trade is recorded here because it is easy to re-litigate.
   place where parallels meet is one point, not two, so it folds at π.
 - `x` and `y` are **both numbers or both None**; a half-placed point raises at
   construction.
-- Use `Point.at(x, y)` and `Point.ideal(angle)`. `place(p)` returns `None` for
-  an ideal point — the null at the boundary, where the question has no answer.
+- **Naming a point** — three module-level functions, which are the front door;
+  `Point.at` / `Point.ideal` are the same thing for when the class is what you
+  have, and the module is functions throughout:
+
+  ```python
+  point_at(x, y)                # absolute coordinates, from the chart's centre
+  ideal_point(radians)          # a point at infinity, by direction
+  ideal_point_degrees(45)       # the same, in degrees; stored as radians
+  ```
+
+  Radians and degrees are **named apart** rather than flagged, so neither call
+  site can be misread as the other. The *readers* (`direction_angle`, the
+  `angle` field) stay radians.
+- `place(p)` returns `None` for an ideal point — the null at the boundary,
+  where the question has no answer.
+- **A non-finite coordinate is refused**, pointing at `ideal_point`. This pair
+  of functions invites `point_at(float("inf"), 0)`, which used to sail through
+  and give a point claiming to be placed but not being; `nan` gave a `nan`
+  bearing that poisoned everything downstream. **A point at infinity is not a
+  point with an infinite coordinate — it has no place at all.**
 
 **What this gains.** The representation is **canonical**, one triple per point,
 so there is nothing to rescale and no overflow: `meet` divides the weight out
@@ -564,7 +582,7 @@ the standard library alone.
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-63 checks, **fault-injected 12 ways and all 12 caught**. Properties over
+71 checks, **fault-injected 16 ways and all 16 caught**. Properties over
 thousands of random figures rather than examples, plus theorems checked to the
 bit: Desargues, Pappus, a perspectivity's joins through its centre, Coxeter
 4.31, and incidence preserved under random projective transforms.

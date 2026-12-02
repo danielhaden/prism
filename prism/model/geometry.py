@@ -115,6 +115,8 @@ __all__ = [
     "direction_angle",
     "direction_of",
     "distance",
+    "ideal_point",
+    "ideal_point_degrees",
     "is_ideal",
     "join",
     "meet",
@@ -122,6 +124,7 @@ __all__ = [
     "parallel",
     "parallelism",
     "place",
+    "point_at",
     "rescaled",
     "same_line",
     "same_point",
@@ -208,6 +211,12 @@ class Point(_Hom):
     For an ordinary point the angle is derived and overwritten at
     construction, so it cannot disagree with ``x`` and ``y``. Whatever is
     passed for it is ignored, and :meth:`at` says that in the call.
+
+    Prefer :func:`point_at`, :func:`ideal_point` and
+    :func:`ideal_point_degrees` to building one directly: they are the same
+    thing under names that say which they make and which unit they want, and
+    they match the rest of this module, which is functions throughout.
+    :meth:`at` and :meth:`ideal` remain for when the class is what you have.
     """
 
     x: float | None
@@ -228,11 +237,25 @@ class Point(_Hom):
                 f"None for both with the direction as the angle."
             )
         if self.x is None:
-            object.__setattr__(self, "angle", float(self.angle) % math.pi)
+            angle = float(self.angle)
+            if not math.isfinite(angle):
+                raise ValueError(
+                    f"A direction has to be a number, and {self.angle!r} is "
+                    f"not one."
+                )
+            object.__setattr__(self, "angle", angle % math.pi)
         else:
-            object.__setattr__(self, "x", float(self.x))
-            object.__setattr__(self, "y", float(self.y))
-            object.__setattr__(self, "angle", math.atan2(self.y, self.x) % TURN)
+            x, y = float(self.x), float(self.y)
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise ValueError(
+                    f"A placed point needs a place, and ({self.x!r}, "
+                    f"{self.y!r}) is not one. A point at infinity is not a "
+                    f"point with an infinite coordinate — it has no place at "
+                    f"all. Use ideal_point(…) with the direction instead."
+                )
+            object.__setattr__(self, "x", x)
+            object.__setattr__(self, "y", y)
+            object.__setattr__(self, "angle", math.atan2(y, x) % TURN)
 
     @classmethod
     def at(cls, x: float, y: float) -> Point:
@@ -310,6 +333,71 @@ class Line(_Hom):
 #: The line every ideal point lies on, and no ordinary point does. It is an
 #: ordinary line of the projective plane; only the drawing singles it out.
 IDEAL_LINE = Line(0.0, 0.0, 1.0)
+
+
+def point_at(x: float, y: float) -> Point:
+    """A point at a place, given in the plane's own coordinates.
+
+    The coordinates are absolute — measured from the chart's centre, not as a
+    fraction of anything on screen, which is what the console's
+    ``(add point <across> <down>)`` takes. See the module docstring on what
+    that centre is and is not.
+
+    Args:
+        x: Distance along from the centre.
+        y: Distance up from the centre.
+
+    Returns:
+        Point: The point there, with its bearing worked out from the place.
+
+    Raises:
+        ValueError: If either coordinate is infinite or not a number. A point
+            at infinity is not a point with an infinite coordinate — use
+            :func:`ideal_point`.
+    """
+    return Point.at(x, y)
+
+
+def ideal_point(radians: float) -> Point:
+    """A point at infinity, given as a direction in radians.
+
+    The place where every line running that way meets. It has no ``x`` or
+    ``y`` — :func:`place` answers None for it — and the direction is the whole
+    of the point.
+
+    Args:
+        radians: The direction, counter-clockwise from the horizon. Folded
+            into ``[0, π)``, since a direction has no side: π and 0 name the
+            same point, as do 3π/4 and −π/4.
+
+    Returns:
+        Point: The ideal point of that direction.
+
+    Raises:
+        ValueError: If the angle is infinite or not a number.
+    """
+    return Point.ideal(radians)
+
+
+def ideal_point_degrees(degrees: float) -> Point:
+    """A point at infinity, given as a direction in degrees.
+
+    The same as :func:`ideal_point` with the conversion done for you, under a
+    name that says which unit it wants — ``ideal_point_degrees(45)`` and
+    ``ideal_point(0.7853981633974483)`` are the same point, and neither call
+    can be misread as the other. The angle is *stored* in radians either way.
+
+    Args:
+        degrees: The direction, counter-clockwise from the horizon, in
+            degrees. Folded into ``[0, 180)``.
+
+    Returns:
+        Point: The ideal point of that direction.
+
+    Raises:
+        ValueError: If the angle is infinite or not a number.
+    """
+    return Point.ideal(math.radians(degrees))
 
 
 def _as_line(a: float, b: float, c: float) -> Line:
