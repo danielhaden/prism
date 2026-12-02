@@ -212,6 +212,8 @@ Make a point along a line, and return it.
 ```
 (point L1 2/3)      # two-thirds along L1
 (point a 0.5)       # the midpoint of line a
+(point L1 1.8)      # past its right-hand end, off the frame
+(point L1 -0.4)     # past its left-hand end
 ```
 
 The span is measured where the line crosses the **reference frame**: `0` is its
@@ -219,8 +221,22 @@ The span is measured where the line crosses the **reference frame**: `0` is its
 line). The point is **anchored** to the line, so it stays on it — drag it and
 it slides along.
 
+**Fractions outside `0`–`1` are allowed, and reach the rest of the line.** A
+line is infinite, so the frame bounds the *ruler*, not the line: `1.8` is past
+the right-hand end by eight-tenths of a frame, `-0.4` past the left-hand end by
+four-tenths, and there is no limit in either direction. This is the same
+latitude [`(add horizon …)`](#add-horizon-fraction) has, for the same reason —
+a construction is not obliged to stay inside the view, and a point you cannot
+see is still a point everything else can be built on. Use **Fit to Frame** or
+the off-frame arrowheads to find where it went.
+
 This form exists to be nested, so you can build in terms of existing geometry
-rather than bare coordinates.
+rather than bare coordinates. With [`(range …)`](#range-from-to-step) it sweeps
+a whole line rather than the part on screen:
+
+```
+(map (lambda (f) (point L2 f)) (range -0.8 1.9 0.27))
+```
 
 ### `(point <line> <line>)`
 

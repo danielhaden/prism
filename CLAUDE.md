@@ -358,7 +358,14 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
 - `(add point …)` and `(point <line> <fraction>)` take fractions **outside
   0-1** too (`_as_canvas_fraction`), for the same reason `(add horizon …)`
   does: a click outside the frame is ordinary and the menu must be able to
-  express it.
+  express it. `(move-snapped-point …)` shares it, through the same
+  `position_along_line`, which is plain linear extrapolation and has no cap —
+  `(point L1 1000)` lands 1.2M units out and nothing minds.
+  **The frame bounds the ruler, not the line**, which is the sentence three
+  places had been missing: `(help)`, both usage messages and the guide each
+  stopped at "0 = its left end, 1 = its right", and `add_point_on_line`'s
+  docstring said "from 0 to 1" outright, so a capability that had always
+  worked read as absent. Nothing in the code changed to fix that.
 - `(add horizon …)` and `(add vertical …)` accept fractions **outside 0-1**
   (beyond the frame) via `_as_canvas_fraction`; `_as_fraction` stays strict
   for the other forms.

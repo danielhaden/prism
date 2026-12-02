@@ -746,7 +746,10 @@ class CanvasScene(QGraphicsScene):
 
         Args:
             line: The line to place the point on.
-            fraction: Position along the span, from 0 to 1.
+            fraction: Position along the span, measured as
+                :meth:`position_along_line` does. Outside 0-1 is allowed and
+                places the point **past that end** — a line is infinite, so
+                the frame bounds the ruler, not the line.
 
         Returns:
             The new point, or None if the line doesn't cross the canvas.
