@@ -197,3 +197,54 @@ is where the report came from.
 Fixed by cutting the script into forms rather than lines
 (`prism/sexpr.py`'s `split_commands`): a line is still a command, and one left
 open at the end of a line takes in the lines that finish it.
+
+## PB-7 · A pair is not opened into its elements by five forms
+
+- **Status**: open
+- **Logged**: 2026-12-01, from Claude Code
+- **Seen on**: 3573a09
+
+A pair opens into its two elements wherever elements are wanted — that is what
+makes `(map join (pairs phi r))` draw a line per pair, and it is why a pair is
+a value rather than a list of two. Five forms do not honour it, in two
+families.
+
+Measured on 3573a09, headless, building the conic from
+`pappus-conic-construction`: `phi` a projectivity, `r` a four-point range, and
+`pr` = `(pairs phi r)`, so `pr` holds eight points in four pairs.
+
+**Three raise a Python error at the user:**
+
+| command | gives |
+| --- | --- |
+| `(show pr)` | `Error: 'Pair' object has no attribute 'set_shown'` |
+| `(hide pr)` | `Error: 'Pair' object has no attribute 'set_shown'` |
+| `(label pr Z)` | `Error: 'Pair' object has no attribute 'set_label'` |
+
+**Two answer, wrongly and quietly:**
+
+| command | gives | should give |
+| --- | --- | --- |
+| `(diff (points) pr)` | every point | every point except those eight |
+| `(intersect (points) pr)` | `()` | exactly those eight |
+
+The second family is the worse one. `(diff …)` and `(intersect …)` are
+documented as exact counterparts that divide a list in two; given a pair they
+behave as though the second list were empty, so one returns everything and the
+other nothing, with no refusal to notice. It cost a figure: hiding the
+scaffolding of a conic with `(hide (diff (points) pr))` hid the construction's
+own corresponding points along with it, and nothing said so.
+
+Not every form is affected, so this is not the general case of PB-4's
+double-evaluation. These are clean: `(join pr)`, `(map join pr)`,
+`(format pr 3)`, `(take 1 pr)`, `(last 1 pr)` and `(lines-through pr)` all open
+the pair, and `(meets pr)` refuses properly with *Expected a line, got P7*.
+
+The two families suggest two causes rather than one. The three that raise each
+call a setter on every element in turn and meet a `Pair` where an item was
+expected, so they want the same flattening the working forms use. The two that
+lie compare by membership, so a `Pair` simply matches nothing — the flattening
+has to happen before the comparison, not inside it.
+
+Expected: a pair opens into its two elements in all of them, as the guide says
+it does; and failing that, a written refusal rather than an `AttributeError`.

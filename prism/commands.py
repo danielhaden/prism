@@ -903,7 +903,8 @@ class CommandInterpreter:
             "                              angle in degrees clockwise from\n"
             "                              horizontal; pinned to the point\n"
             "  (point <line> <fraction>)   a point along a line, 0 = its left\n"
-            "                              end, 1 = its right; anchored to it\n"
+            "                              end, 1 = its right; outside that is\n"
+            "                              past an end; anchored to it\n"
             "  (point <line> <line>)       the point where two lines meet\n"
             "  (point <line> infinity)     the point at infinity it runs to;\n"
             "                              parallel lines all share one\n"
@@ -1218,7 +1219,8 @@ class CommandInterpreter:
                 "Usage: (point <line> <fraction>)  a point along a line\n"
                 "   or: (point <line> <line>)      where two lines meet\n"
                 "   or: (point <line> infinity)    the point it runs to\n"
-                "  0 = the line's left-hand end, 1 = its right-hand end"
+                "  0 = the line's left-hand end, 1 = its right-hand end;\n"
+                "  outside that is past an end, off the frame"
             )
         line = self._as_line(args[0])
         second = self._value(args[1])
@@ -1319,7 +1321,8 @@ class CommandInterpreter:
             raise CommandError(
                 "Usage: (move-snapped-point <point> <fraction>)\n"
                 "  slides a point along the line it is snapped to\n"
-                "  0 = the line's left-hand end, 1 = its right-hand end"
+                "  0 = the line's left-hand end, 1 = its right-hand end;\n"
+                "  outside that is past an end, off the frame"
             )
         point = self._as_point(args[0])
         line = point.slides_on_line()

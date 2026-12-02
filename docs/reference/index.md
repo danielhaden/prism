@@ -38,6 +38,7 @@ clarity. mkdocstrings renders them here automatically.
 
 ## Modules
 
+- [Model](model.md) — the figure as pure geometry, with no Qt in it
 - [Items](items.md) — points, lines, intersections, groups, labels
 - [Dependencies](dependencies.md) — what is computed from what
 - [Canvas](canvas.md) — the scene and view

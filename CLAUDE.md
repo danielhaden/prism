@@ -115,6 +115,8 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
 - **`CanvasScene`** coordinates everything: snapping, endpoint bindings, pivots
   (pencils), point↔line anchors, automatic intersections, undo/redo, naming,
   grouping, labeling.
+- **Model** (`prism/model/`): the figure as pure geometry, no Qt — redundant
+  beside the scene for now. See **The model layer** below.
 - **Items** (`prism/items/`): `PointItem` (+ `Labelable` mixin), `LineItem`,
   `GroupItem`, `LabelItem`. There is **one** point type.
 
@@ -356,7 +358,14 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
 - `(add point …)` and `(point <line> <fraction>)` take fractions **outside
   0-1** too (`_as_canvas_fraction`), for the same reason `(add horizon …)`
   does: a click outside the frame is ordinary and the menu must be able to
-  express it.
+  express it. `(move-snapped-point …)` shares it, through the same
+  `position_along_line`, which is plain linear extrapolation and has no cap —
+  `(point L1 1000)` lands 1.2M units out and nothing minds.
+  **The frame bounds the ruler, not the line**, which is the sentence three
+  places had been missing: `(help)`, both usage messages and the guide each
+  stopped at "0 = its left end, 1 = its right", and `add_point_on_line`'s
+  docstring said "from 0 to 1" outright, so a capability that had always
+  worked read as absent. Nothing in the code changed to fix that.
 - `(add horizon …)` and `(add vertical …)` accept fractions **outside 0-1**
   (beyond the frame) via `_as_canvas_fraction`; `_as_fraction` stays strict
   for the other forms.
@@ -416,6 +425,243 @@ main.py → prism/app.py → prism/main_window.py (QMainWindow)
   of line indices, and `_restore_crossing_labels` re-applies them after the
   recompute. Without that, labelling a crossing didn't survive undo/redo. `CanvasScene.commit_undo()` is
   called from actions/drags/dialogs; it no-ops when state is unchanged.
+
+## The model layer (`prism/model/`)
+
+A representation of the figure that knows nothing about drawing it, built
+**redundantly beside the scene** and promoted a piece at a time. Phase 0 only:
+`prism/model/geometry.py` exists, and **nothing in the app imports it yet**.
+
+- **The rule deciding what belongs there: if zooming changes it, it is not
+  model.** Positions, relations, defined-ness, identity and *geometric*
+  tolerances are the figure's; visible range, colour, selection, `HIT_PX`,
+  `SNAP_PX` are the canvas'. `fuse-crossings` was this rule being broken — a
+  distance measured on screen deciding the identity of a point.
+- **Nothing under `prism.model` imports Qt.** That is the enforcement, not a
+  preference: it keeps the geometry testable in milliseconds and makes the
+  split impossible to violate quietly.
+
+### The plane and its centre
+
+One infinite plane, centre at `(0, 0)`, every ordinary point given as its
+distance along and up from there. **The centre is bookkeeping, not geometry**
+— a chart, which nothing in the console language names or can. Projectively
+there is no centre to the plane (any point goes to any other under a
+projectivity), so this does not contradict *no metric grid or origin axes*: a
+construction wanting an origin adds a point and uses that. Say so if anyone
+proposes building on `(0, 0)`.
+
+### A point is `(x, y, angle)`
+
+Chosen by Daniel over homogeneous `(x, y, w)`, after both were built and
+measured. The trade is recorded here because it is easy to re-litigate.
+
+- **Ordinary point**: numbers for `x` and `y`, plus a **bearing** in `[0, 2π)`,
+  counter-clockwise from the horizon. The bearing is **derived in
+  `__post_init__` and overwrites whatever was passed**, so it can never
+  contradict the place. Read it; never set it.
+- **Ideal point**: `None` for both `x` and `y` — there is no place to measure
+  — plus the **direction** it stands for, folded into `[0, π)`. The angle is
+  the whole of the point there.
+- **The two ranges differ deliberately.** A bearing has a side: `(3, 4)` and
+  `(-3, -4)` are different points, so it runs to 2π. A direction has none: the
+  place where parallels meet is one point, not two, so it folds at π.
+- `x` and `y` are **both numbers or both None**; a half-placed point raises at
+  construction.
+- **Naming a point** — three module-level functions, which are the front door;
+  `Point.at` / `Point.ideal` are the same thing for when the class is what you
+  have, and the module is functions throughout:
+
+  ```python
+  point_at(x, y)                # absolute coordinates, from the chart's centre
+  ideal_point(radians)          # a point at infinity, by direction
+  ideal_point_degrees(45)       # the same, in degrees; stored as radians
+  ```
+
+  Radians and degrees are **named apart** rather than flagged, so neither call
+  site can be misread as the other. The *readers* (`direction_angle`, the
+  `angle` field) stay radians.
+- `place(p)` returns `None` for an ideal point — the null at the boundary,
+  where the question has no answer.
+- **A non-finite coordinate is refused**, pointing at `ideal_point`. This pair
+  of functions invites `point_at(float("inf"), 0)`, which used to sail through
+  and give a point claiming to be placed but not being; `nan` gave a `nan`
+  bearing that poisoned everything downstream. **A point at infinity is not a
+  point with an infinite coordinate — it has no place at all.**
+
+**What this gains.** The representation is **canonical**, one triple per point,
+so there is nothing to rescale and no overflow: `meet` divides the weight out
+at every crossing, which holds coordinates to the size of the figure. Measured:
+a two-perspectivity projectivity iterated **200 steps** stays bounded and
+tracks exact `Fraction` arithmetic to 2.8e-14. Homogeneous coordinates grow
+~5e4 a step and reach `inf` by step 60 unless explicitly rescaled. A direction
+is also readable straight off a point, which is what Daniel wanted it for.
+
+**What it costs.** Three things, all paid inside this module:
+
+1. **`join` and `meet` are two implementations, not one.** Points and lines
+   have different shapes now, so duality is stated twice rather than embodied
+   once, and each carries the `None` cases — a join branches on whether either
+   end is ideal, a meet on whether the lines are parallel.
+2. **Degeneracy stops being tolerance-free in one case.** Folding an angle
+   into `[0, π)` rounds, so two routes to one direction are never
+   bit-identical and `join` of two ideal points must compare against
+   `PARALLEL_EPS`. Over `(x, y, w)` that case was exact — proportional triples
+   cancel to exactly zero. This is a tolerance the *representation* introduces,
+   not one the geometry demands.
+3. **A matrix projectivity needs conversion.** `(x, y, w)` made one a matrix
+   multiply. Here it is convert → multiply → convert, with a branch on the
+   weight (see `to_triple`/`from_triple` in the tests). Prism keeps the
+   *relation* rather than the matrix, so nothing in the app needs this — but a
+   future `(matrix …)` form would.
+
+Cost in time is small: +13% on the 48-line sweep (0.538ms against 0.478ms for
+1128 crossings), 2x on bare point construction from the `atan2`. Both are ~200x
+under `_intersection_of`'s 96.2ms on the same figure, so performance does not
+pick between them.
+
+### Still no `==`
+
+The representation is canonical, so `==` would no longer *lie* about
+projective identity the way it would over homogeneous coordinates. It stays
+refused for the plainer reason that these are floats: two points computed by
+different routes to one place differ in the last bits, so `==` answers `False`
+while `if p in seen` quietly goes wrong — measured, the coordinates differ in
+over half of random figures. `Point` and `Line` raise on `==` and are
+unhashable. **Identity lives on the node, never on the triple.**
+
+### Which tolerances may be constants
+
+- An angle is scale-free, so `PARALLEL_EPS = 1e-6` ports unchanged from
+  `LineItem`.
+- A distance in coordinate units is comparable with other such distances, so
+  `CONCURRENT_EPS = 1e-6` ports unchanged from `CanvasScene`.
+- But the obvious single test for *same line* — the sine between whole
+  coefficient triples — mixes direction with offset, and the offset carries the
+  figure's units: **measured, it swings six orders of magnitude when one
+  unchanged configuration is translated from the origin to a megapixel out.**
+  So `same_line` runs two tests, angle as an angle and offset as a distance.
+  **Classify a tolerance before moving it.**
+
+### Distances, and where there are none
+
+**A distance is only between ordinary things.** An ideal point has no place, so
+`distance`/`separation` answer `inf` there *even when the point lies on the
+line*; `on_line` owns that case and compares directions by angle. This was a
+real bug first time round — an exact residual test reported `inf` for a point
+that was on the line — caught by the properties.
+
+### The conditioning choice, and its asymmetry
+
+`concurrence`/`collinearity` combine the **best-conditioned pair**, not the
+first two. The reason differs by side, and fault injection is what established
+that:
+
+- **For lines it is genuinely conditioning.** `meet` divides by
+  `a1·b2 - a2·b1`, which cancels catastrophically for near-coincident lines, so
+  three lines two of which nearly coincide would answer from rounding noise.
+- **For points it is not.** `join` hands its small differences to `_as_line`,
+  which divides by the largest of them and keeps the ratio — measured, joining
+  two points 1e-7 apart at a coordinate of 1e6 still puts the third *exactly*
+  on the line. What `_best_points` earns is **totality**: three points two of
+  which coincide are collinear, and joining that pair would raise instead of
+  answering 0.0.
+
+Two parallels among three still give a genuine finite miss, because a crossing
+pair is preferred.
+
+### Numeric incidence is not `lines_through`
+
+The canvas reports *recorded relations*: a line that merely passes through a
+point is not through it. **`on_line` must never answer `(points-on …)`**, or
+every figure built on one changes meaning. Decided: when the model takes over,
+`commands.py` unions the model's geometric relations with the scene's drawing
+relations (`range_anchor`, `bounded_by`), since it is the layer that already
+knows about drawing.
+
+### The figure (`prism/model/figure.py`)
+
+Where identity lives. The geometry module is values — a point is three numbers
+with no history; a figure's points and lines are **nodes with stable ids**,
+either *free* (numbers a drag may write) or *derived* (a rule plus the ids it
+reads). `add_point`, `add_ideal_point(_degrees)`, `add_line`, `add_crossing`,
+`remove`; `point(id)` / `line(id)` evaluate.
+
+- **Incidence is the construction graph read backwards.** What a node is
+  incident to is exactly what it is built from — the line through P and Q
+  passes through P and Q; the crossing of L and M lies on both. So there is
+  **one** index, recorded in both directions in a single loop, and
+  `points_on` / `lines_through` / `is_on` are three readings of it that
+  *cannot* disagree. Measured: `points_on` 0.3µs and `is_on` 0.1µs against the
+  canvas' 27µs `lines_through` scan — 90x and 270x.
+- **The index is rebuilt whole on every change**, 18µs at 97 lines. Nothing to
+  gain from incremental maintenance, a class of staleness bug to lose.
+- **`incident_to()` is declared separately from the refs**, even though every
+  node returns the same tuple for both. The day a node breaks it (the image of
+  a point under a projectivity is built from a projectivity it does not lie
+  on) only that node changes.
+
+#### Crossings: one per other line, computed not stored
+
+Two distinct lines meet at **exactly one** point, parallels included, so
+`crossings_of(line)` returns precisely one entry per other line, no
+exceptions — asserted as an invariant over random figures, pencils and
+undefined lines alike. An entry's point is `None` only when a line is
+undefined or the two nodes are the same line (which cross at every one of
+their points, not at one).
+
+**They are derived.** Holding them is quadratic and Prism's own figures are
+the worst case: 97 lines through one point give 97 × 96 = **9,312 entries at
+one place**, 34ms and 1.6MB *per change*. Computing one line's 96 crossings
+costs 52µs. A crossing worth *building on* is a different thing from one worth
+*knowing about* — `add_crossing` promotes a pair to a node, which then has an
+id, can be labelled, and appears in `points_on` like any other point.
+
+#### Undefined
+
+A node keeps its identity when its definition stops holding; `point()` /
+`line()` answer `None`, as `Anchor.position()` does, and it cascades.
+
+#### Two guards proven inert and kept anyway
+
+Injection found both; they are documented in the module rather than deleted.
+
+1. **The kind filter in `_of_kind` excludes nothing**, because the index is
+   bipartite — a `JoinLine` reads points, a `Crossing` reads lines, free nodes
+   read nothing, so every edge runs point-to-line. Kept because it is what
+   makes `points_on` and `lines_through` correct *by construction*;
+   `test_the_index_is_bipartite` records the fact.
+2. **Clearing the value cache in `_reindex` cannot currently matter** —
+   adding a node can't change an existing node's value, and removing one is
+   refused while anything reads it. A guard for the drag phase 1 still owes.
+   `test_nothing_can_currently_stale_the_value_cache` asserts no mutator
+   exists yet and **is meant to fail** the day one does. The memo itself is
+   not inert: it keeps a diamond-shaped graph linear in depth.
+
+**Still owed by phase 1**: the write-back path — a mutation that moves a free
+point — plus `PointOn(line, t)` for a point sliding along a line.
+
+### Tests (`tests/`)
+
+New with the model layer, and a departure from the scratchpad harnesses: the
+model needs no Qt, so its tests are cheap, tracked and run in under 0.2s with
+the standard library alone.
+
+```
+./.venv/bin/python -m unittest discover -s tests -v
+```
+
+101 checks across `test_geometry.py` and `test_figure.py`, **fault-injected
+26 ways: 24 caught, 2 proven inert and kept with the reasons recorded**. Properties over
+thousands of random figures rather than examples, plus theorems checked to the
+bit: Desargues, Pappus, a perspectivity's joins through its centre, Coxeter
+4.31, and incidence preserved under random projective transforms.
+
+**Two injections missed on the first pass, and both pointed at missing checks
+rather than dead code** — the ideal line passed as `meet`'s *first* argument
+(every test had it second), and a duplicate point among three. Both now
+tested. The same pass also proved a docstring claim false: `_best_points` was
+documented as a conditioning choice, which measurement contradicted.
 
 ## The console (S-expression CLI)
 
