@@ -572,6 +572,68 @@ every figure built on one changes meaning. Decided: when the model takes over,
 relations (`range_anchor`, `bounded_by`), since it is the layer that already
 knows about drawing.
 
+### The figure (`prism/model/figure.py`)
+
+Where identity lives. The geometry module is values — a point is three numbers
+with no history; a figure's points and lines are **nodes with stable ids**,
+either *free* (numbers a drag may write) or *derived* (a rule plus the ids it
+reads). `add_point`, `add_ideal_point(_degrees)`, `add_line`, `add_crossing`,
+`remove`; `point(id)` / `line(id)` evaluate.
+
+- **Incidence is the construction graph read backwards.** What a node is
+  incident to is exactly what it is built from — the line through P and Q
+  passes through P and Q; the crossing of L and M lies on both. So there is
+  **one** index, recorded in both directions in a single loop, and
+  `points_on` / `lines_through` / `is_on` are three readings of it that
+  *cannot* disagree. Measured: `points_on` 0.3µs and `is_on` 0.1µs against the
+  canvas' 27µs `lines_through` scan — 90x and 270x.
+- **The index is rebuilt whole on every change**, 18µs at 97 lines. Nothing to
+  gain from incremental maintenance, a class of staleness bug to lose.
+- **`incident_to()` is declared separately from the refs**, even though every
+  node returns the same tuple for both. The day a node breaks it (the image of
+  a point under a projectivity is built from a projectivity it does not lie
+  on) only that node changes.
+
+#### Crossings: one per other line, computed not stored
+
+Two distinct lines meet at **exactly one** point, parallels included, so
+`crossings_of(line)` returns precisely one entry per other line, no
+exceptions — asserted as an invariant over random figures, pencils and
+undefined lines alike. An entry's point is `None` only when a line is
+undefined or the two nodes are the same line (which cross at every one of
+their points, not at one).
+
+**They are derived.** Holding them is quadratic and Prism's own figures are
+the worst case: 97 lines through one point give 97 × 96 = **9,312 entries at
+one place**, 34ms and 1.6MB *per change*. Computing one line's 96 crossings
+costs 52µs. A crossing worth *building on* is a different thing from one worth
+*knowing about* — `add_crossing` promotes a pair to a node, which then has an
+id, can be labelled, and appears in `points_on` like any other point.
+
+#### Undefined
+
+A node keeps its identity when its definition stops holding; `point()` /
+`line()` answer `None`, as `Anchor.position()` does, and it cascades.
+
+#### Two guards proven inert and kept anyway
+
+Injection found both; they are documented in the module rather than deleted.
+
+1. **The kind filter in `_of_kind` excludes nothing**, because the index is
+   bipartite — a `JoinLine` reads points, a `Crossing` reads lines, free nodes
+   read nothing, so every edge runs point-to-line. Kept because it is what
+   makes `points_on` and `lines_through` correct *by construction*;
+   `test_the_index_is_bipartite` records the fact.
+2. **Clearing the value cache in `_reindex` cannot currently matter** —
+   adding a node can't change an existing node's value, and removing one is
+   refused while anything reads it. A guard for the drag phase 1 still owes.
+   `test_nothing_can_currently_stale_the_value_cache` asserts no mutator
+   exists yet and **is meant to fail** the day one does. The memo itself is
+   not inert: it keeps a diamond-shaped graph linear in depth.
+
+**Still owed by phase 1**: the write-back path — a mutation that moves a free
+point — plus `PointOn(line, t)` for a point sliding along a line.
+
 ### Tests (`tests/`)
 
 New with the model layer, and a departure from the scratchpad harnesses: the
@@ -582,7 +644,8 @@ the standard library alone.
 ./.venv/bin/python -m unittest discover -s tests -v
 ```
 
-71 checks, **fault-injected 16 ways and all 16 caught**. Properties over
+101 checks across `test_geometry.py` and `test_figure.py`, **fault-injected
+26 ways: 24 caught, 2 proven inert and kept with the reasons recorded**. Properties over
 thousands of random figures rather than examples, plus theorems checked to the
 bit: Desargues, Pappus, a perspectivity's joins through its centre, Coxeter
 4.31, and incidence preserved under random projective transforms.

@@ -28,3 +28,25 @@ into `[0, π)` because a direction has no side. A line is `(a, b, c)`, still
 given up to scale.
 
 ::: prism.model.geometry
+
+## Figure
+
+The geometry above is values — a point is three numbers and nothing else, with
+no identity and no history. A figure is where identity lives: every point and
+line in it is a **node** with a stable id, either *free* (holding numbers a
+drag may write) or *derived* (holding a rule and the ids it reads).
+
+What a node is **incident to** is exactly what it is **built from**, so
+incidence is the construction graph read backwards rather than a second
+relation to keep in step. `points_on` and `lines_through` are two filtered
+readings of one index and cannot disagree.
+
+Two distinct lines of the projective plane meet at exactly one point —
+parallels included, where that point is ideal — so a line has precisely one
+crossing with each other line, which `crossings_of` returns with no
+exceptions. Those crossings are computed rather than held: 97 lines through
+one point would be 9,312 stored entries at **one** place, 34ms and 1.6MB per
+change, against 47µs to work out the ones actually asked for. A crossing worth
+building on is promoted to a node with `add_crossing`.
+
+::: prism.model.figure

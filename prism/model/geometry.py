@@ -253,6 +253,12 @@ class Point(_Hom):
                     f"point with an infinite coordinate — it has no place at "
                     f"all. Use ideal_point(…) with the direction instead."
                 )
+            # Adding zero turns -0.0 into 0.0 and leaves every other value
+            # untouched. Without it a crossing landing on (-0.0, -0.0) gets
+            # atan2(-0.0, -0.0) == -pi and reads as a bearing of 180°, while
+            # the same place written (0.0, 0.0) reads as 0° — one place with
+            # two bearings, for no geometric reason.
+            x, y = x + 0.0, y + 0.0
             object.__setattr__(self, "x", x)
             object.__setattr__(self, "y", y)
             object.__setattr__(self, "angle", math.atan2(y, x) % TURN)
